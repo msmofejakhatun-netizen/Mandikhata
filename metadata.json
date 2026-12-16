@@ -1,0 +1,6 @@
+{
+  "name": "MandiKhata",
+  "description": "Sabji Mandi Wholesale & Supply Billing app for Indian vegetable wholesalers with Supabase backend, Google OAuth, customer ledger, instant billing, and Hinglish WhatsApp bill sharing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

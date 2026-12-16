@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">MandiKhata</string>
+    <string name="tagline_hinglish">Subah ki Fast Sabji Mandi Billing &amp; Hisab</string>
+    <string name="sign_in_google">Continue with Google</string>
+    <string name="nav_mandi">Mandi</string>
+    <string name="nav_new_bill">New Bill</string>
+    <string name="nav_rates">Sabji Rate</string>
+    <string name="nav_vasooli">Vasooli</string>
+    <string name="total_market_due">Market Due</string>
+    <string name="total_market_due_sub">Aaj tak baki</string>
+    <string name="today_sale">Aaj ki Sale</string>
+    <string name="today_vasooli">Aaj Vasooli</string>
+    <string name="search_customers_hint">Search hotel, canteen, or phone…</string>
+    <string name="add_customer">Add Customer</string>
+    <string name="create_bill">Create Bill</string>
+    <string name="receive_payment">Vasooli / Pay</string>
+    <string name="save_and_share_whatsapp">Save &amp; Share on WhatsApp</string>
+    <string name="save_bill_only">Save Bill Only</string>
+    <string name="kal_ka_baki">Kal ka Baki (Previous Due)</string>
+    <string name="aaj_ka_bill">Aaj ka Bill (Today\'s Items)</string>
+    <string name="total_hisab">Total Hisab (Grand Total)</string>
+    <string name="aaj_jama_hua">Aaj Jama Hua (Paid Today)</string>
+    <string name="net_bacha_hua_due">Ab Total Bacha Hua Due</string>
+    <string name="voice_add_items">Bol Kar Add Karein</string>
+    <string name="voice_listening_prompt">Sun raha hoon… Boliye jaise: 5 kilo aloo, 2 kilo tamatar</string>
+</resources>

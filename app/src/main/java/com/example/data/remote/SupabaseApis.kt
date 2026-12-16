@@ -1,0 +1,218 @@
+package com.example.data.remote
+
+import com.example.data.model.BillDto
+import com.example.data.model.BillInsert
+import com.example.data.model.BillItemDto
+import com.example.data.model.BillItemInsert
+import com.example.data.model.CustomerDto
+import com.example.data.model.CustomerDueUpdate
+import com.example.data.model.CustomerInsert
+import com.example.data.model.CustomerUpdate
+import com.example.data.model.PkceTokenRequest
+import com.example.data.model.RefreshTokenRequest
+import com.example.data.model.SabjiItemDto
+import com.example.data.model.SabjiItemInsert
+import com.example.data.model.SabjiItemUpdate
+import com.example.data.model.SupabaseAuthResponse
+import com.example.data.model.SupabaseUserDto
+import com.example.data.model.TransactionDto
+import com.example.data.model.TransactionInsert
+import okhttp3.RequestBody
+import okhttp3.ResponseBody
+import retrofit2.Response
+import retrofit2.http.Body
+import retrofit2.http.DELETE
+import retrofit2.http.GET
+import retrofit2.http.Header
+import retrofit2.http.Headers
+import retrofit2.http.PATCH
+import retrofit2.http.POST
+import retrofit2.http.Path
+import retrofit2.http.Query
+
+interface SupabaseAuthApi {
+    @POST("auth/v1/token?grant_type=pkce")
+    suspend fun exchangePkceCode(
+        @Header("apikey") apiKey: String,
+        @Body request: PkceTokenRequest
+    ): Response<SupabaseAuthResponse>
+
+    @POST("auth/v1/token?grant_type=refresh_token")
+    suspend fun refreshSession(
+        @Header("apikey") apiKey: String,
+        @Body request: RefreshTokenRequest
+    ): Response<SupabaseAuthResponse>
+
+    @GET("auth/v1/user")
+    suspend fun getCurrentUser(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String
+    ): Response<SupabaseUserDto>
+
+    @POST("auth/v1/logout")
+    suspend fun logout(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String
+    ): Response<ResponseBody>
+}
+
+interface SupabaseRestApi {
+    // --- CUSTOMERS ---
+    @GET("rest/v1/customers")
+    suspend fun getCustomers(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Query("select") select: String = "*",
+        @Query("order") order: String = "total_due.desc,name.asc"
+    ): Response<List<CustomerDto>>
+
+    @GET("rest/v1/customers")
+    suspend fun getCustomerById(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Query("id") idFilter: String,
+        @Query("select") select: String = "*"
+    ): Response<List<CustomerDto>>
+
+    @Headers("Prefer: return=representation")
+    @POST("rest/v1/customers")
+    suspend fun insertCustomer(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Body customer: CustomerInsert
+    ): Response<List<CustomerDto>>
+
+    @Headers("Prefer: return=representation")
+    @PATCH("rest/v1/customers")
+    suspend fun updateCustomer(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Query("id") idFilter: String,
+        @Body update: CustomerUpdate
+    ): Response<List<CustomerDto>>
+
+    @Headers("Prefer: return=representation")
+    @PATCH("rest/v1/customers")
+    suspend fun updateCustomerDue(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Query("id") idFilter: String,
+        @Body update: CustomerDueUpdate
+    ): Response<List<CustomerDto>>
+
+    // --- ITEMS (MASTER SABJI LIST) ---
+    @GET("rest/v1/items")
+    suspend fun getItems(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Query("select") select: String = "*",
+        @Query("order") order: String = "is_active.desc,name.asc"
+    ): Response<List<SabjiItemDto>>
+
+    @Headers("Prefer: return=representation")
+    @POST("rest/v1/items")
+    suspend fun insertItems(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Body items: List<SabjiItemInsert>
+    ): Response<List<SabjiItemDto>>
+
+    @Headers("Prefer: return=representation")
+    @PATCH("rest/v1/items")
+    suspend fun updateItem(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Query("id") idFilter: String,
+        @Body update: SabjiItemUpdate
+    ): Response<List<SabjiItemDto>>
+
+    @DELETE("rest/v1/items")
+    suspend fun deleteItem(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Query("id") idFilter: String
+    ): Response<ResponseBody>
+
+    // --- BILLS ---
+    @GET("rest/v1/bills")
+    suspend fun getBills(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Query("select") select: String = "*",
+        @Query("order") order: String = "created_at.desc",
+        @Query("limit") limit: Int = 100
+    ): Response<List<BillDto>>
+
+    @GET("rest/v1/bills")
+    suspend fun getBillsForCustomer(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Query("customer_id") customerIdFilter: String,
+        @Query("select") select: String = "*",
+        @Query("order") order: String = "created_at.desc"
+    ): Response<List<BillDto>>
+
+    @Headers("Prefer: return=representation")
+    @POST("rest/v1/bills")
+    suspend fun insertBill(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Body bill: BillInsert
+    ): Response<List<BillDto>>
+
+    // --- BILL ITEMS ---
+    @GET("rest/v1/bill_items")
+    suspend fun getBillItems(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Query("bill_id") billIdFilter: String,
+        @Query("select") select: String = "*"
+    ): Response<List<BillItemDto>>
+
+    @Headers("Prefer: return=representation")
+    @POST("rest/v1/bill_items")
+    suspend fun insertBillItems(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Body items: List<BillItemInsert>
+    ): Response<List<BillItemDto>>
+
+    // --- TRANSACTIONS ---
+    @GET("rest/v1/transactions")
+    suspend fun getTransactions(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Query("select") select: String = "*",
+        @Query("order") order: String = "transaction_date.desc",
+        @Query("limit") limit: Int = 150
+    ): Response<List<TransactionDto>>
+
+    @GET("rest/v1/transactions")
+    suspend fun getTransactionsForCustomer(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Query("customer_id") customerIdFilter: String,
+        @Query("select") select: String = "*",
+        @Query("order") order: String = "transaction_date.desc"
+    ): Response<List<TransactionDto>>
+
+    @Headers("Prefer: return=representation")
+    @POST("rest/v1/transactions")
+    suspend fun insertTransactions(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Body transactions: List<TransactionInsert>
+    ): Response<List<TransactionDto>>
+
+    // --- STORAGE ---
+    @Headers("x-upsert: true")
+    @POST("storage/v1/object/{bucket}/{path}")
+    suspend fun uploadStorageObject(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Header("Content-Type") contentType: String,
+        @Path("bucket") bucket: String,
+        @Path("path", encoded = true) objectPath: String,
+        @Body body: RequestBody
+    ): Response<ResponseBody>
+}

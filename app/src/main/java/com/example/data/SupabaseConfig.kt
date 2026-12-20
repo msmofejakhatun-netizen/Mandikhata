@@ -12,6 +12,8 @@ enum class SupabaseCredentialSource(val label: String) {
 object SupabaseConfig {
     const val OAUTH_REDIRECT_URI = "mandikhata://auth-callback"
     const val STORAGE_BUCKET = "customer-photos"
+    const val DEFAULT_SUPABASE_URL = "https://babpfnqoxblwqmrqfsqp.supabase.co"
+    const val DEFAULT_SUPABASE_ANON_KEY = "sb_publishable_x-daWgqNVa0njgJQNGw28g_cw7BfI97"
 
     @Volatile
     private var runtimeOverrideUrl: String = ""
@@ -56,16 +58,16 @@ object SupabaseConfig {
     }
 
     private val buildConfigUrl: String
-        get() = sanitizeUrl(BuildConfig.SUPABASE_URL)
+        get() = sanitizeUrl(BuildConfig.SUPABASE_URL).ifBlank { DEFAULT_SUPABASE_URL }
 
     private val buildConfigAnonKey: String
-        get() = sanitizeKey(BuildConfig.SUPABASE_ANON_KEY)
+        get() = sanitizeKey(BuildConfig.SUPABASE_ANON_KEY).ifBlank { DEFAULT_SUPABASE_ANON_KEY }
 
     private val envUrl: String
-        get() = sanitizeUrl(BuildConfig.ENV_SUPABASE_URL)
+        get() = sanitizeUrl(BuildConfig.ENV_SUPABASE_URL).ifBlank { DEFAULT_SUPABASE_URL }
 
     private val envAnonKey: String
-        get() = sanitizeKey(BuildConfig.ENV_SUPABASE_ANON_KEY)
+        get() = sanitizeKey(BuildConfig.ENV_SUPABASE_ANON_KEY).ifBlank { DEFAULT_SUPABASE_ANON_KEY }
 
     val hasBuildConfigOrEnvSecrets: Boolean
         get() {
@@ -78,10 +80,12 @@ object SupabaseConfig {
         get() = when {
             isValidUrl(runtimeOverrideUrl) && isValidAnonKey(runtimeOverrideAnonKey) ->
                 SupabaseCredentialSource.RUNTIME_OVERRIDE
-            isValidUrl(buildConfigUrl) && isValidAnonKey(buildConfigAnonKey) ->
+            isValidUrl(sanitizeUrl(BuildConfig.SUPABASE_URL)) && isValidAnonKey(sanitizeKey(BuildConfig.SUPABASE_ANON_KEY)) ->
                 SupabaseCredentialSource.BUILD_CONFIG
-            isValidUrl(envUrl) && isValidAnonKey(envAnonKey) ->
+            isValidUrl(sanitizeUrl(BuildConfig.ENV_SUPABASE_URL)) && isValidAnonKey(sanitizeKey(BuildConfig.ENV_SUPABASE_ANON_KEY)) ->
                 SupabaseCredentialSource.ENVIRONMENT
+            isValidUrl(DEFAULT_SUPABASE_URL) && isValidAnonKey(DEFAULT_SUPABASE_ANON_KEY) ->
+                SupabaseCredentialSource.BUILD_CONFIG
             else -> SupabaseCredentialSource.UNCONFIGURED
         }
 
@@ -90,7 +94,7 @@ object SupabaseConfig {
             isValidUrl(runtimeOverrideUrl) -> runtimeOverrideUrl
             isValidUrl(buildConfigUrl) -> buildConfigUrl
             isValidUrl(envUrl) -> envUrl
-            else -> ""
+            else -> DEFAULT_SUPABASE_URL
         }
 
     val anonKey: String
@@ -98,7 +102,7 @@ object SupabaseConfig {
             isValidAnonKey(runtimeOverrideAnonKey) -> runtimeOverrideAnonKey
             isValidAnonKey(buildConfigAnonKey) -> buildConfigAnonKey
             isValidAnonKey(envAnonKey) -> envAnonKey
-            else -> ""
+            else -> DEFAULT_SUPABASE_ANON_KEY
         }
 
     val isConfigured: Boolean

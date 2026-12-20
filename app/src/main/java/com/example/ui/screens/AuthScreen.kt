@@ -37,7 +37,6 @@ import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -83,7 +82,6 @@ import com.example.ui.theme.LocalMandiColors
 
 @Composable
 fun AuthScreen(
-    isSupabaseConfigured: Boolean,
     isLoading: Boolean,
     activeAuthAction: AuthAction?,
     errorMessage: String?,
@@ -207,52 +205,6 @@ fun AuthScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
-
-                if (!isSupabaseConfigured) {
-                    Surface(
-                        color = mandiColors.saleContainer,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, mandiColors.saleText.copy(alpha = 0.25f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.WarningAmber,
-                                    contentDescription = "Setup required",
-                                    tint = mandiColors.saleText
-                                )
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(
-                                        text = "Connect Your Supabase Project",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = mandiColors.saleText
-                                    )
-                                    Text(
-                                        text = "BuildConfig secrets were empty. Paste your SUPABASE_URL and SUPABASE_ANON_KEY directly in the app or add them in AI Studio Secrets.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = mandiColors.saleText.copy(alpha = 0.9f)
-                                    )
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = onOpenManualConfig,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("open_manual_supabase_config_button")
-                            ) {
-                                Text("Paste Supabase URL & Anon Key")
-                            }
-                        }
-                    }
                 }
 
                 if (!errorMessage.isNullOrBlank()) {

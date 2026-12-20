@@ -230,13 +230,13 @@ private fun MandiKhataRoot(
     var showManualConfigScreen by remember { mutableStateOf(false) }
 
     if (uiState.session == null) {
-        if (!uiState.isSupabaseConfigured || showManualConfigScreen) {
+        if (showManualConfigScreen) {
             SupabaseConfigScreen(
                 credentialSource = uiState.credentialSource,
                 hasBuildConfigSecrets = uiState.hasBuildConfigSecrets,
                 isLoading = uiState.isAuthLoading,
                 errorMessage = uiState.errorMessage,
-                canNavigateBack = uiState.isSupabaseConfigured,
+                canNavigateBack = true,
                 onBack = { showManualConfigScreen = false },
                 onSaveCredentials = { url, anonKey ->
                     viewModel.saveSupabaseCredentials(url, anonKey) {
@@ -247,7 +247,6 @@ private fun MandiKhataRoot(
             )
         } else {
             AuthScreen(
-                isSupabaseConfigured = uiState.isSupabaseConfigured,
                 isLoading = uiState.isAuthLoading,
                 activeAuthAction = uiState.activeAuthAction,
                 errorMessage = uiState.errorMessage,

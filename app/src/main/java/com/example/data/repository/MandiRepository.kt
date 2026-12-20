@@ -899,9 +899,7 @@ class MandiRepository(
 
     internal fun requireConfigured() {
         if (!SupabaseConfig.isConfigured) {
-            throw IllegalStateException(
-                "Supabase credentials not configured yet. Add SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets."
-            )
+            throw IllegalStateException("Supabase connection URL or key is invalid. Please check settings.")
         }
     }
 

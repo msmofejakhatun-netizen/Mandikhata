@@ -70,6 +70,11 @@ import com.example.util.Formatters
 @Composable
 fun DashboardScreen(
     uiState: MandiUiState,
+    onlineOrderEnabled: Boolean,
+    isTogglingOnlineOrder: Boolean,
+    newOrdersCount: Int,
+    onToggleOnlineOrder: (Boolean) -> Unit,
+    onOpenOnlineOrders: () -> Unit,
     onSearchChange: (String) -> Unit,
     onFilterChange: (CustomerFilter) -> Unit,
     onRefresh: () -> Unit,
@@ -99,6 +104,11 @@ fun DashboardScreen(
                     item(span = { GridItemSpan(2) }) {
                         DashboardHeaderBlock(
                             uiState = uiState,
+                            onlineOrderEnabled = onlineOrderEnabled,
+                            isTogglingOnlineOrder = isTogglingOnlineOrder,
+                            newOrdersCount = newOrdersCount,
+                            onToggleOnlineOrder = onToggleOnlineOrder,
+                            onOpenOnlineOrders = onOpenOnlineOrders,
                             onSearchChange = onSearchChange,
                             onFilterChange = onFilterChange,
                             onRefresh = onRefresh
@@ -130,6 +140,11 @@ fun DashboardScreen(
                     item(key = "header") {
                         DashboardHeaderBlock(
                             uiState = uiState,
+                            onlineOrderEnabled = onlineOrderEnabled,
+                            isTogglingOnlineOrder = isTogglingOnlineOrder,
+                            newOrdersCount = newOrdersCount,
+                            onToggleOnlineOrder = onToggleOnlineOrder,
+                            onOpenOnlineOrders = onOpenOnlineOrders,
                             onSearchChange = onSearchChange,
                             onFilterChange = onFilterChange,
                             onRefresh = onRefresh
@@ -172,6 +187,11 @@ fun DashboardScreen(
 @Composable
 private fun DashboardHeaderBlock(
     uiState: MandiUiState,
+    onlineOrderEnabled: Boolean,
+    isTogglingOnlineOrder: Boolean,
+    newOrdersCount: Int,
+    onToggleOnlineOrder: (Boolean) -> Unit,
+    onOpenOnlineOrders: () -> Unit,
     onSearchChange: (String) -> Unit,
     onFilterChange: (CustomerFilter) -> Unit,
     onRefresh: () -> Unit
@@ -221,6 +241,17 @@ private fun DashboardHeaderBlock(
                     .clip(RoundedCornerShape(999.dp))
             )
         }
+
+        // Master Online Order ON/OFF Toggle Card
+        OnlineOrderMasterToggleCard(
+            enabled = onlineOrderEnabled,
+            isUpdating = isTogglingOnlineOrder,
+            newOrdersCount = newOrdersCount,
+            onToggle = onToggleOnlineOrder,
+            modifier = Modifier
+                .clip(RoundedCornerShape(18.dp))
+                .clickable(onClick = onOpenOnlineOrders)
+        )
 
         // Top Summary Bar: Total Market Due, Aaj ki Sale, Aaj ki Vasooli
         Row(

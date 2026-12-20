@@ -110,11 +110,14 @@ object SupabaseConfig {
     val publicStoragePrefix: String
         get() = "$rawUrl/storage/v1/object/public/$STORAGE_BUCKET/"
 
+    const val CUSTOMER_LOGIN_DOMAIN = "mandikhata.app"
+
     const val SCHEMA_SQL_SNIPPET: String = """-- Run in Supabase SQL Editor (full script in supabase_schema.sql)
--- 1. Tables: customers, items, bills, bill_items, transactions
--- 2. Strict RLS: auth.uid() = user_id on all tables
--- 3. Storage bucket: 'customer-photos' scoped to auth.uid()
--- 4. Auth -> URL Configuration -> Redirect URLs:
---    Add: mandikhata://auth-callback
--- 5. Auth -> Providers -> Enable Google OAuth"""
+-- 1. Tables: wholesaler_settings, customers, items, bills, bill_items,
+--            transactions, online_orders, online_order_items
+-- 2. Zero-price RPCs: get_customer_portal_status, get_customer_catalog,
+--                     place_customer_online_order
+-- 3. Strict RLS + Realtime on public.online_orders
+-- 4. Storage bucket: 'customer-photos' scoped to auth.uid()
+-- 5. Auth -> Providers -> Enable Google OAuth & Email (disable Confirm Email for instant IDs)"""
 }

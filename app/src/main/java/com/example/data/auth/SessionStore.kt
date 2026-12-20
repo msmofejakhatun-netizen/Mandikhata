@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.SupabaseSession
+import com.example.data.model.UserRole
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -30,6 +31,8 @@ class SessionStore(private val context: Context) {
         val EMAIL = stringPreferencesKey("email")
         val FULL_NAME = stringPreferencesKey("full_name")
         val AVATAR_URL = stringPreferencesKey("avatar_url")
+        val USER_ROLE = stringPreferencesKey("user_role")
+        val CUSTOMER_ID = stringPreferencesKey("customer_id")
         val PKCE_VERIFIER = stringPreferencesKey("pkce_verifier")
         val CUSTOM_SUPABASE_URL = stringPreferencesKey("custom_supabase_url")
         val CUSTOM_SUPABASE_ANON_KEY = stringPreferencesKey("custom_supabase_anon_key")
@@ -42,6 +45,9 @@ class SessionStore(private val context: Context) {
         if (token.isNullOrBlank() || refresh.isNullOrBlank() || userId.isNullOrBlank()) {
             null
         } else {
+            val savedRole = runCatching {
+                UserRole.valueOf(prefs[Keys.USER_ROLE].orEmpty())
+            }.getOrDefault(UserRole.WHOLESALER)
             SupabaseSession(
                 accessToken = token,
                 refreshToken = refresh,
@@ -49,7 +55,9 @@ class SessionStore(private val context: Context) {
                 userId = userId,
                 email = prefs[Keys.EMAIL].orEmpty(),
                 fullName = prefs[Keys.FULL_NAME].orEmpty(),
-                avatarUrl = prefs[Keys.AVATAR_URL]?.takeIf { it.isNotBlank() }
+                avatarUrl = prefs[Keys.AVATAR_URL]?.takeIf { it.isNotBlank() },
+                role = savedRole,
+                customerId = prefs[Keys.CUSTOMER_ID]?.takeIf { it.isNotBlank() }
             )
         }
     }
@@ -92,6 +100,12 @@ class SessionStore(private val context: Context) {
             } else {
                 prefs.remove(Keys.AVATAR_URL)
             }
+            prefs[Keys.USER_ROLE] = session.role.name
+            if (session.customerId != null) {
+                prefs[Keys.CUSTOMER_ID] = session.customerId
+            } else {
+                prefs.remove(Keys.CUSTOMER_ID)
+            }
             prefs.remove(Keys.PKCE_VERIFIER)
         }
     }
@@ -105,6 +119,8 @@ class SessionStore(private val context: Context) {
             prefs.remove(Keys.EMAIL)
             prefs.remove(Keys.FULL_NAME)
             prefs.remove(Keys.AVATAR_URL)
+            prefs.remove(Keys.USER_ROLE)
+            prefs.remove(Keys.CUSTOMER_ID)
             prefs.remove(Keys.PKCE_VERIFIER)
         }
     }

@@ -13,8 +13,10 @@ import com.example.data.model.BillItemInsert
 import com.example.data.model.CustomerDto
 import com.example.data.model.CustomerDueUpdate
 import com.example.data.model.CustomerInsert
+import com.example.data.model.CustomerPortalStatusDto
 import com.example.data.model.CustomerUpdate
 import com.example.data.model.DraftBillItem
+import com.example.data.model.EmailPasswordRequest
 import com.example.data.model.PaymentMode
 import com.example.data.model.PkceTokenRequest
 import com.example.data.model.RefreshTokenRequest
@@ -25,6 +27,7 @@ import com.example.data.model.SavedBillBundle
 import com.example.data.model.SupabaseSession
 import com.example.data.model.TransactionDto
 import com.example.data.model.TransactionInsert
+import com.example.data.model.UserRole
 import com.example.data.remote.SupabaseAuthApi
 import com.example.data.remote.SupabaseRestApi
 import com.example.util.Formatters
@@ -57,6 +60,11 @@ data class CustomerLedgerPayload(
     val bills: List<BillDto>,
     val transactions: List<TransactionDto>
 )
+
+sealed class EmailAuthResult {
+    data class SignedIn(val session: SupabaseSession) : EmailAuthResult()
+    data class ConfirmationRequired(val message: String) : EmailAuthResult()
+}
 
 class MandiRepository(
     private val appContext: Context,
@@ -103,13 +111,13 @@ class MandiRepository(
         }
     }
 
-    private val authApi: SupabaseAuthApi
+    internal val authApi: SupabaseAuthApi
         get() {
             ensureClientsUpToDate()
             return cachedAuthApi
         }
 
-    private val restApi: SupabaseRestApi
+    internal val restApi: SupabaseRestApi
         get() {
             ensureClientsUpToDate()
             return cachedRestApi
@@ -215,9 +223,184 @@ class MandiRepository(
                 )
             }
 
-            sessionStore.saveSession(session)
-            seedDefaultSabjiItemsIfEmpty(session)
-            session
+            val resolved = resolveRoleForSession(session)
+            sessionStore.saveSession(resolved)
+            if (resolved.role == UserRole.WHOLESALER) {
+                seedDefaultSabjiItemsIfEmpty(resolved)
+            }
+            resolved
+        }
+    }
+
+    suspend fun signInWithEmail(email: String, password: String): Result<SupabaseSession> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                requireConfigured()
+                val rawInput = email.trim().lowercase()
+                if (rawInput.isBlank()) {
+                    throw IllegalArgumentException("Kripya apna email ya login ID dalein")
+                }
+                val cleanEmail = resolveLoginEmail(rawInput)
+                if (!android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+                    throw IllegalArgumentException("Sahi email ya Customer Login ID dalein (jaise: tajhotel ya naam@gmail.com)")
+                }
+                if (password.isEmpty()) {
+                    throw IllegalArgumentException("Kripya password dalein")
+                }
+                if (password.length < 6) {
+                    throw IllegalArgumentException("Password kam se kam 6 characters ka hona chahiye")
+                }
+
+                val res = authApi.signInWithEmail(
+                    apiKey = SupabaseConfig.anonKey,
+                    request = EmailPasswordRequest(email = cleanEmail, password = password)
+                )
+                if (!res.isSuccessful) {
+                    val errBody = res.errorBody()?.string().orEmpty()
+                    throw IllegalStateException(mapEmailAuthError(res.code(), errBody, isSignUp = false))
+                }
+                val body = res.body()
+                    ?: throw IllegalStateException("Login response khali aaya. Dobara try karein.")
+                val access = body.accessToken
+                    ?: throw IllegalStateException("Aapka email verify nahi hua hai. Email inbox check karke confirm karein.")
+                val refresh = body.refreshToken ?: access
+                val expiresAt = body.expiresAt
+                    ?: ((System.currentTimeMillis() / 1000L) + (body.expiresIn ?: 3600L))
+                val user = body.user ?: fetchUserProfile(access)
+                val baseSession = SupabaseSession(
+                    accessToken = access,
+                    refreshToken = refresh,
+                    expiresAtEpochSec = expiresAt,
+                    userId = user.id,
+                    email = user.email.orEmpty().ifBlank { cleanEmail },
+                    fullName = user.displayName,
+                    avatarUrl = user.avatarUrl
+                )
+                val resolved = resolveRoleForSession(baseSession)
+                sessionStore.saveSession(resolved)
+                if (resolved.role == UserRole.WHOLESALER) {
+                    seedDefaultSabjiItemsIfEmpty(resolved)
+                }
+                resolved
+            }
+        }
+
+    suspend fun signUpWithEmail(email: String, password: String): Result<EmailAuthResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                requireConfigured()
+                val cleanEmail = email.trim().lowercase()
+                if (cleanEmail.isBlank()) {
+                    throw IllegalArgumentException("Kripya apna email dalein")
+                }
+                if (!android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+                    throw IllegalArgumentException("Sahi email address dalein (jaise: naam@gmail.com)")
+                }
+                if (password.isEmpty()) {
+                    throw IllegalArgumentException("Kripya password dalein")
+                }
+                if (password.length < 6) {
+                    throw IllegalArgumentException("Password kam se kam 6 characters ka hona chahiye")
+                }
+
+                val res = authApi.signUpWithEmail(
+                    apiKey = SupabaseConfig.anonKey,
+                    request = EmailPasswordRequest(email = cleanEmail, password = password)
+                )
+                if (!res.isSuccessful) {
+                    val errBody = res.errorBody()?.string().orEmpty()
+                    throw IllegalStateException(mapEmailAuthError(res.code(), errBody, isSignUp = true))
+                }
+                val body = res.body()
+                    ?: throw IllegalStateException("Sign up response khali aaya. Dobara try karein.")
+
+                val access = body.accessToken
+                if (access.isNullOrBlank()) {
+                    EmailAuthResult.ConfirmationRequired(
+                        "Aapke email par verification link bheja gaya hai. Confirm karke login karein."
+                    )
+                } else {
+                    val refresh = body.refreshToken ?: access
+                    val expiresAt = body.expiresAt
+                        ?: ((System.currentTimeMillis() / 1000L) + (body.expiresIn ?: 3600L))
+                    val user = body.user ?: fetchUserProfile(access)
+                    val baseSession = SupabaseSession(
+                        accessToken = access,
+                        refreshToken = refresh,
+                        expiresAtEpochSec = expiresAt,
+                        userId = user.id,
+                        email = user.email.orEmpty().ifBlank { cleanEmail },
+                        fullName = user.displayName,
+                        avatarUrl = user.avatarUrl
+                    )
+                    val resolved = resolveRoleForSession(baseSession)
+                    sessionStore.saveSession(resolved)
+                    if (resolved.role == UserRole.WHOLESALER) {
+                        seedDefaultSabjiItemsIfEmpty(resolved)
+                    }
+                    EmailAuthResult.SignedIn(resolved)
+                }
+            }
+        }
+
+    internal fun mapEmailAuthError(httpCode: Int, errorBody: String, isSignUp: Boolean): String {
+        val lower = errorBody.lowercase()
+        return when {
+            lower.contains("email_not_confirmed") || lower.contains("email not confirmed") ->
+                "Aapka email verify nahi hua hai. Email inbox check karke confirm karein."
+            lower.contains("invalid_credentials") || lower.contains("invalid login credentials") ->
+                "Galat email/ID ya password hai"
+            lower.contains("user_already_exists") || lower.contains("already registered") || lower.contains("already exists") ->
+                "Is email/login ID se pehle se account hai."
+            lower.contains("weak_password") || lower.contains("password should be at least") ->
+                "Password kam se kam 6 characters ka hona chahiye"
+            lower.contains("invalid_email") || lower.contains("unable to validate email") ->
+                "Sahi email ya Login ID dalein"
+            lower.contains("email_provider_disabled") || lower.contains("signup_disabled") || lower.contains("signups not allowed") ->
+                "Supabase Auth mein Email provider abhi disabled hai. Dashboard se enable karein."
+            httpCode == 429 || lower.contains("rate_limit") || lower.contains("too many requests") ->
+                "Bahut zyada koshish ki gayi. Kuch der baad dobara try karein."
+            httpCode == 400 && !isSignUp ->
+                "Galat email/ID ya password hai"
+            isSignUp ->
+                "Account nahi ban paya. Kripya email/password check karke dobara try karein."
+            else ->
+                "Login nahi ho paya. Kripya internet aur login details check karein."
+        }
+    }
+
+    internal fun resolveLoginEmail(rawInput: String): String {
+        val clean = rawInput.trim().lowercase()
+        return if (clean.contains("@")) {
+            clean
+        } else {
+            val slug = clean.filter { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' }
+            if (slug.length >= 3) "$slug@${SupabaseConfig.CUSTOMER_LOGIN_DOMAIN}" else clean
+        }
+    }
+
+    internal suspend fun fetchCustomerPortalStatusInternal(accessToken: String): CustomerPortalStatusDto? {
+        return runCatching {
+            val res = restApi.getCustomerPortalStatus(
+                apiKey = SupabaseConfig.anonKey,
+                bearer = "Bearer $accessToken"
+            )
+            if (!res.isSuccessful) return@runCatching null
+            res.body()?.firstOrNull()
+        }.getOrNull()
+    }
+
+    private suspend fun resolveRoleForSession(session: SupabaseSession): SupabaseSession {
+        val portal = fetchCustomerPortalStatusInternal(session.accessToken)
+        return if (portal != null && portal.customerId.isNotBlank()) {
+            session.copy(
+                fullName = portal.customerName.ifBlank { session.fullName },
+                avatarUrl = portal.customerPhotoUrl ?: session.avatarUrl,
+                role = UserRole.CUSTOMER,
+                customerId = portal.customerId
+            )
+        } else {
+            session.copy(role = UserRole.WHOLESALER, customerId = null)
         }
     }
 
@@ -685,10 +868,10 @@ class MandiRepository(
         "Could not verify Supabase user profile"
     )
 
-    private suspend fun requireValidSession(): SupabaseSession {
+    internal suspend fun requireValidSession(): SupabaseSession {
         requireConfigured()
         val current = sessionStore.getSession()
-            ?: throw IllegalStateException("Please sign in with Google to continue")
+            ?: throw IllegalStateException("Please sign in to continue")
         val nowSec = System.currentTimeMillis() / 1000L
         if (current.expiresAtEpochSec > nowSec + 60L) {
             return current
@@ -700,7 +883,7 @@ class MandiRepository(
         )
         if (!refreshRes.isSuccessful) {
             sessionStore.clearSession()
-            throw IllegalStateException("Session expired. Please sign in with Google again.")
+            throw IllegalStateException("Session expired. Please sign in again.")
         }
         val body = refreshRes.body()
             ?: throw IllegalStateException("Empty session refresh response")
@@ -714,7 +897,7 @@ class MandiRepository(
         return refreshed
     }
 
-    private fun requireConfigured() {
+    internal fun requireConfigured() {
         if (!SupabaseConfig.isConfigured) {
             throw IllegalStateException(
                 "Supabase credentials not configured yet. Add SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets."
@@ -722,7 +905,7 @@ class MandiRepository(
         }
     }
 
-    private fun <T> unwrapResponse(response: Response<T>, fallbackMsg: String): T {
+    internal fun <T> unwrapResponse(response: Response<T>, fallbackMsg: String): T {
         if (response.isSuccessful) {
             return response.body()
                 ?: throw IllegalStateException("$fallbackMsg (empty response)")

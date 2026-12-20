@@ -138,6 +138,23 @@ object Formatters {
         }
     }
 
+    fun buildCustomerLoginWhatsAppMessage(
+        customerName: String,
+        loginId: String,
+        password: String
+    ): String {
+        return buildString {
+            appendLine("*MANDIKHATA ONLINE ORDER LOGIN* 🥬")
+            appendLine("Namaste *$customerName*!")
+            appendLine("Ab aap seedha app se apna daily sabji order bhej sakte hain:")
+            appendLine("------------------------")
+            appendLine("*Login ID:* $loginId")
+            appendLine("*Password:* $password")
+            appendLine("------------------------")
+            append("MandiKhata app kholein aur upar diye Login ID & Password se login karein. Dhanyawad! 🙏")
+        }
+    }
+
     fun shareOnWhatsAppOrChooser(context: Context, phone: String, message: String) {
         val waPhone = sanitizeIndianPhoneForWhatsApp(phone)
         val encoded = Uri.encode(message)

@@ -37,7 +37,9 @@ data class SupabaseSession(
     val userId: String,
     val email: String,
     val fullName: String,
-    val avatarUrl: String?
+    val avatarUrl: String?,
+    val role: UserRole = UserRole.WHOLESALER,
+    val customerId: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -49,6 +51,12 @@ data class PkceTokenRequest(
 @JsonClass(generateAdapter = true)
 data class RefreshTokenRequest(
     @Json(name = "refresh_token") val refreshToken: String
+)
+
+@JsonClass(generateAdapter = true)
+data class EmailPasswordRequest(
+    @Json(name = "email") val email: String,
+    @Json(name = "password") val password: String
 )
 
 @JsonClass(generateAdapter = true)
@@ -87,6 +95,9 @@ data class CustomerDto(
     @Json(name = "photo_url") val photoUrl: String? = null,
     @Json(name = "address") val address: String = "",
     @Json(name = "total_due") val totalDue: Double = 0.0,
+    @Json(name = "online_order_enabled") val onlineOrderEnabled: Boolean = true,
+    @Json(name = "customer_auth_id") val customerAuthId: String? = null,
+    @Json(name = "customer_login_id") val customerLoginId: String? = null,
     @Json(name = "created_at") val createdAt: String = ""
 )
 

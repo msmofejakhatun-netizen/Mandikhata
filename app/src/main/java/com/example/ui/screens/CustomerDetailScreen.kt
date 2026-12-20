@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -43,6 +44,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -83,6 +85,8 @@ fun CustomerDetailScreen(
     onEditCustomer: (CustomerDto) -> Unit,
     onCreateBill: (CustomerDto) -> Unit,
     onReceivePayment: (CustomerDto) -> Unit,
+    onToggleCustomerOnlineOrder: (CustomerDto, Boolean) -> Unit,
+    onCreateOnlineLoginClick: (CustomerDto) -> Unit,
     onExpandBill: (billId: String, onLoaded: (List<BillItemDto>) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
@@ -282,6 +286,73 @@ fun CustomerDetailScreen(
                                 Spacer(Modifier.width(8.dp))
                                 Text("Send Hinglish Due Reminder on WhatsApp")
                             }
+                        }
+                    }
+                }
+            }
+
+            // Online Order Access & Customer Login ID Card
+            item {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, mandiColors.subtleBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Online Order Access",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (customer.customerLoginId.isNullOrBlank()) {
+                                        "Login ID abhi nahi bana hai"
+                                    } else {
+                                        "Login ID: ${customer.customerLoginId}"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (customer.customerLoginId.isNullOrBlank()) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        mandiColors.clearText
+                                    },
+                                    fontWeight = if (customer.customerLoginId.isNullOrBlank()) FontWeight.Normal else FontWeight.SemiBold
+                                )
+                            }
+                            Switch(
+                                checked = customer.onlineOrderEnabled,
+                                onCheckedChange = { onToggleCustomerOnlineOrder(customer, it) },
+                                modifier = Modifier.testTag("customer_online_order_switch")
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { onCreateOnlineLoginClick(customer) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("create_online_order_id_button")
+                        ) {
+                            Icon(Icons.Rounded.Badge, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (customer.customerLoginId.isNullOrBlank()) {
+                                    "Create Online Order ID"
+                                } else {
+                                    "Reset / New Online Order ID"
+                                }
+                            )
                         }
                     }
                 }

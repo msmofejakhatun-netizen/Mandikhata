@@ -9,19 +9,33 @@ import com.example.data.SupabaseCredentialSource
 import com.example.data.auth.SessionStore
 import com.example.data.model.BillDto
 import com.example.data.model.BillItemDto
+import com.example.data.model.CreatedCustomerCredentials
+import com.example.data.model.CustomerCatalogItemDto
 import com.example.data.model.CustomerDto
+import com.example.data.model.CustomerPortalStatusDto
 import com.example.data.model.DraftBillItem
+import com.example.data.model.OnlineOrderStatus
+import com.example.data.model.OnlineOrderWithItems
 import com.example.data.model.PaymentMode
+import com.example.data.model.PlaceOrderItemPayload
 import com.example.data.model.SabjiItemDto
 import com.example.data.model.SavedBillBundle
 import com.example.data.model.SupabaseSession
 import com.example.data.model.TransactionDto
+import com.example.data.model.UserRole
+import com.example.data.remote.SupabaseRealtimeManager
+import com.example.data.repository.EmailAuthResult
 import com.example.data.repository.MandiRepository
+import com.example.data.repository.OnlineOrderRepository
 import com.example.util.Formatters
+import com.example.util.OrderAlertManager
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.round
@@ -32,11 +46,18 @@ enum class CustomerFilter {
     CLEARED
 }
 
+enum class AuthAction {
+    GOOGLE,
+    EMAIL_LOGIN,
+    EMAIL_SIGNUP
+}
+
 data class MandiUiState(
     val isSupabaseConfigured: Boolean = SupabaseConfig.isConfigured,
     val credentialSource: SupabaseCredentialSource = SupabaseConfig.activeSource,
     val hasBuildConfigSecrets: Boolean = SupabaseConfig.hasBuildConfigOrEnvSecrets,
     val isAuthLoading: Boolean = false,
+    val activeAuthAction: AuthAction? = null,
     val isSessionChecked: Boolean = false,
     val session: SupabaseSession? = null,
     val isLoadingData: Boolean = false,
@@ -48,7 +69,8 @@ data class MandiUiState(
     val searchQuery: String = "",
     val customerFilter: CustomerFilter = CustomerFilter.ALL,
     val errorMessage: String? = null,
-    val statusMessage: String? = null
+    val statusMessage: String? = null,
+    val authNoticeMessage: String? = null
 ) {
     val totalMarketDue: Double
         get() = customers.sumOf { max(0.0, it.totalDue) }
@@ -103,7 +125,8 @@ data class BillDraftUiState(
     val paidAmountText: String = "",
     val paymentMode: PaymentMode = PaymentMode.UPI,
     val notes: String = "",
-    val isSubmitting: Boolean = false
+    val isSubmitting: Boolean = false,
+    val sourceOnlineOrderId: String? = null
 ) {
     val todayTotal: Double
         get() = round(draftItems.sumOf { it.totalPrice } * 100.0) / 100.0
@@ -118,10 +141,48 @@ data class BillDraftUiState(
         get() = round((grandTotal - paidAmount) * 100.0) / 100.0
 }
 
+data class WholesalerOnlineOrderUiState(
+    val onlineOrderEnabled: Boolean = true,
+    val isTogglingGlobal: Boolean = false,
+    val isRealtimeConnected: Boolean = false,
+    val isLoadingOrders: Boolean = false,
+    val orders: List<OnlineOrderWithItems> = emptyList(),
+    val ringingOrder: OnlineOrderWithItems? = null,
+    val acceptedOrderPrompt: OnlineOrderWithItems? = null,
+    val updatingOrderIds: Set<String> = emptySet(),
+    val isCreatingLogin: Boolean = false,
+    val createdCredentials: CreatedCustomerCredentials? = null,
+    val loginCreationError: String? = null
+) {
+    val newOrdersCount: Int
+        get() = orders.count { it.order.statusEnum == OnlineOrderStatus.NEW }
+}
+
+data class CustomerOrderUiState(
+    val isLoading: Boolean = false,
+    val portalStatus: CustomerPortalStatusDto? = null,
+    val catalogItems: List<CustomerCatalogItemDto> = emptyList(),
+    val cartQuantities: Map<String, Double> = emptyMap(),
+    val orderNotes: String = "",
+    val myOrders: List<OnlineOrderWithItems> = emptyList(),
+    val isSubmitting: Boolean = false,
+    val orderSubmittedSuccess: Boolean = false,
+    val errorMessage: String? = null
+) {
+    val selectedItemCount: Int
+        get() = cartQuantities.count { it.value > 0.0 }
+
+    val canPlaceOrders: Boolean
+        get() = portalStatus?.canPlaceOrders ?: true
+}
+
 class MandiViewModel(application: Application) : AndroidViewModel(application) {
 
     private val sessionStore = SessionStore(application.applicationContext)
     private val repository = MandiRepository(application.applicationContext, sessionStore)
+    private val onlineOrderRepository = OnlineOrderRepository(repository)
+    private val realtimeManager = SupabaseRealtimeManager()
+    private val orderAlertManager = OrderAlertManager(application.applicationContext)
 
     private val _uiState = MutableStateFlow(MandiUiState())
     val uiState: StateFlow<MandiUiState> = _uiState.asStateFlow()
@@ -132,7 +193,29 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
     private val _billDraftState = MutableStateFlow(BillDraftUiState())
     val billDraftState: StateFlow<BillDraftUiState> = _billDraftState.asStateFlow()
 
+    private val _onlineOrderState = MutableStateFlow(WholesalerOnlineOrderUiState())
+    val onlineOrderState: StateFlow<WholesalerOnlineOrderUiState> = _onlineOrderState.asStateFlow()
+
+    private val _customerOrderState = MutableStateFlow(CustomerOrderUiState())
+    val customerOrderState: StateFlow<CustomerOrderUiState> = _customerOrderState.asStateFlow()
+
+    private val alertedOrderIds = mutableSetOf<String>()
+    private var initialOrdersLoaded = false
+    private var orderPollJob: Job? = null
+
     init {
+        viewModelScope.launch {
+            realtimeManager.isConnected.collect { connected ->
+                _onlineOrderState.update { it.copy(isRealtimeConnected = connected) }
+            }
+        }
+        viewModelScope.launch {
+            realtimeManager.newOrderIds.collect { orderId ->
+                if (_uiState.value.session?.role == UserRole.WHOLESALER) {
+                    handleIncomingOrderEvent(orderId)
+                }
+            }
+        }
         viewModelScope.launch {
             repository.loadSavedRuntimeCredentials()
             _uiState.update {
@@ -143,7 +226,7 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             repository.sessionFlow.collect { session ->
-                val hadSession = _uiState.value.session != null
+                val previous = _uiState.value.session
                 _uiState.update {
                     it.copy(
                         session = session,
@@ -153,11 +236,46 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
                         hasBuildConfigSecrets = SupabaseConfig.hasBuildConfigOrEnvSecrets
                     )
                 }
-                if (session != null && (!hadSession || _uiState.value.customers.isEmpty())) {
-                    refreshDashboard()
+                if (session == null) {
+                    stopWholesalerListeners()
+                } else if (session.role == UserRole.CUSTOMER) {
+                    stopWholesalerListeners()
+                    if (previous?.userId != session.userId || _customerOrderState.value.catalogItems.isEmpty()) {
+                        refreshCustomerPortal()
+                    }
+                } else {
+                    startWholesalerListeners(session)
+                    if (previous?.userId != session.userId || _uiState.value.customers.isEmpty()) {
+                        refreshDashboard()
+                    }
                 }
             }
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        stopWholesalerListeners()
+    }
+
+    private fun startWholesalerListeners(session: SupabaseSession) {
+        realtimeManager.connect(session.userId, session.accessToken)
+        if (orderPollJob?.isActive == true) return
+        orderPollJob = viewModelScope.launch {
+            while (isActive && _uiState.value.session?.role == UserRole.WHOLESALER) {
+                delay(12_000L)
+                fetchWholesalerOnlineOrders(triggerAlertForNew = initialOrdersLoaded)
+            }
+        }
+    }
+
+    private fun stopWholesalerListeners() {
+        orderPollJob?.cancel()
+        orderPollJob = null
+        realtimeManager.disconnect()
+        orderAlertManager.stopRinging()
+        initialOrdersLoaded = false
+        alertedOrderIds.clear()
     }
 
     fun saveSupabaseCredentials(url: String, anonKey: String, onSaved: () -> Unit = {}) {
@@ -209,16 +327,24 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startGoogleSignIn(onLaunchUri: (Uri) -> Unit) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isAuthLoading = true, errorMessage = null) }
+            _uiState.update {
+                it.copy(
+                    isAuthLoading = true,
+                    activeAuthAction = AuthAction.GOOGLE,
+                    errorMessage = null,
+                    authNoticeMessage = null
+                )
+            }
             repository.buildGoogleOAuthUri()
                 .onSuccess { uri ->
-                    _uiState.update { it.copy(isAuthLoading = false) }
+                    _uiState.update { it.copy(isAuthLoading = false, activeAuthAction = null) }
                     onLaunchUri(uri)
                 }
                 .onFailure { err ->
                     _uiState.update {
                         it.copy(
                             isAuthLoading = false,
+                            activeAuthAction = null,
                             errorMessage = err.message ?: "Unable to launch Google Sign-In"
                         )
                     }
@@ -226,14 +352,120 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun signInWithEmail(email: String, password: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isAuthLoading = true,
+                    activeAuthAction = AuthAction.EMAIL_LOGIN,
+                    errorMessage = null,
+                    authNoticeMessage = null
+                )
+            }
+            repository.signInWithEmail(email, password)
+                .onSuccess { session ->
+                    _uiState.update {
+                        it.copy(
+                            isAuthLoading = false,
+                            activeAuthAction = null,
+                            session = session,
+                            errorMessage = null,
+                            authNoticeMessage = null,
+                            statusMessage = "Swagat hai, ${session.fullName}!"
+                        )
+                    }
+                    if (session.role == UserRole.CUSTOMER) {
+                        refreshCustomerPortal()
+                    } else {
+                        refreshDashboard()
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isAuthLoading = false,
+                            activeAuthAction = null,
+                            errorMessage = err.message ?: "Galat email ya password hai"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun signUpWithEmail(email: String, password: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isAuthLoading = true,
+                    activeAuthAction = AuthAction.EMAIL_SIGNUP,
+                    errorMessage = null,
+                    authNoticeMessage = null
+                )
+            }
+            repository.signUpWithEmail(email, password)
+                .onSuccess { result ->
+                    when (result) {
+                        is EmailAuthResult.SignedIn -> {
+                            _uiState.update {
+                                it.copy(
+                                    isAuthLoading = false,
+                                    activeAuthAction = null,
+                                    session = result.session,
+                                    errorMessage = null,
+                                    authNoticeMessage = null,
+                                    statusMessage = "Account ban gaya! Swagat hai, ${result.session.fullName}!"
+                                )
+                            }
+                            if (result.session.role == UserRole.CUSTOMER) {
+                                refreshCustomerPortal()
+                            } else {
+                                refreshDashboard()
+                            }
+                        }
+                        is EmailAuthResult.ConfirmationRequired -> {
+                            _uiState.update {
+                                it.copy(
+                                    isAuthLoading = false,
+                                    activeAuthAction = null,
+                                    errorMessage = null,
+                                    authNoticeMessage = result.message
+                                )
+                            }
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isAuthLoading = false,
+                            activeAuthAction = null,
+                            errorMessage = err.message ?: "Account nahi ban paya. Dobara try karein."
+                        )
+                    }
+                }
+        }
+    }
+
+    fun clearAuthFeedback() {
+        _uiState.update { it.copy(errorMessage = null, authNoticeMessage = null) }
+    }
+
     fun handleAuthRedirect(uri: Uri) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isAuthLoading = true, errorMessage = null) }
+            _uiState.update {
+                it.copy(
+                    isAuthLoading = true,
+                    activeAuthAction = AuthAction.GOOGLE,
+                    errorMessage = null,
+                    authNoticeMessage = null
+                )
+            }
             repository.handleOAuthCallback(uri)
                 .onSuccess { session ->
                     _uiState.update {
                         it.copy(
                             isAuthLoading = false,
+                            activeAuthAction = null,
                             session = session,
                             statusMessage = "Swagat hai, ${session.fullName}!"
                         )
@@ -244,6 +476,7 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             isAuthLoading = false,
+                            activeAuthAction = null,
                             errorMessage = err.message ?: "Google Sign-In failed"
                         )
                     }
@@ -253,6 +486,7 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
 
     fun signOut() {
         viewModelScope.launch {
+            stopWholesalerListeners()
             repository.signOut()
             _uiState.update {
                 MandiUiState(
@@ -265,10 +499,16 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
             }
             _billDraftState.value = BillDraftUiState()
             _customerDetailState.value = CustomerDetailUiState()
+            _onlineOrderState.value = WholesalerOnlineOrderUiState()
+            _customerOrderState.value = CustomerOrderUiState()
         }
     }
 
     fun refreshDashboard() {
+        if (_uiState.value.session?.role == UserRole.CUSTOMER) {
+            refreshCustomerPortal()
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingData = true, errorMessage = null) }
             repository.fetchDashboardData()
@@ -282,6 +522,8 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
                             transactions = payload.transactions
                         )
                     }
+                    fetchWholesalerOnlineOrderSetting()
+                    fetchWholesalerOnlineOrders(triggerAlertForNew = initialOrdersLoaded)
                 }
                 .onFailure { err ->
                     _uiState.update {
@@ -523,6 +765,10 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
                 paymentMode = draft.paymentMode,
                 notes = draft.notes
             ).onSuccess { bundle ->
+                val linkedOrderId = draft.sourceOnlineOrderId
+                if (!linkedOrderId.isNullOrBlank()) {
+                    markOnlineOrderBilled(linkedOrderId)
+                }
                 _billDraftState.value = BillDraftUiState()
                 _uiState.update { state ->
                     state.copy(
@@ -697,6 +943,402 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     _uiState.update { it.copy(errorMessage = err.message ?: "Could not update item status") }
+                }
+        }
+    }
+
+    // ========================================================================
+    // WHOLESALER ONLINE ORDER MODULE (Toggle, Login ID, Zomato-Style Alerts)
+    // ========================================================================
+
+    fun fetchWholesalerOnlineOrderSetting() {
+        viewModelScope.launch {
+            onlineOrderRepository.fetchWholesalerOnlineOrderEnabled()
+                .onSuccess { enabled ->
+                    _onlineOrderState.update { it.copy(onlineOrderEnabled = enabled) }
+                }
+        }
+    }
+
+    fun toggleGlobalOnlineOrder(enabled: Boolean) {
+        viewModelScope.launch {
+            _onlineOrderState.update { it.copy(isTogglingGlobal = true, onlineOrderEnabled = enabled) }
+            onlineOrderRepository.setWholesalerOnlineOrderEnabled(enabled)
+                .onSuccess { saved ->
+                    _onlineOrderState.update { it.copy(isTogglingGlobal = false, onlineOrderEnabled = saved) }
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = if (saved) {
+                                "Online Order ON — Grahak ab order bhej sakte hain!"
+                            } else {
+                                "Online Order OFF — Customers ke liye band kar diya gaya."
+                            }
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _onlineOrderState.update { it.copy(isTogglingGlobal = false, onlineOrderEnabled = !enabled) }
+                    _uiState.update {
+                        it.copy(errorMessage = err.message ?: "Could not update Online Order toggle")
+                    }
+                }
+        }
+    }
+
+    fun toggleCustomerOnlineOrder(customer: CustomerDto, enabled: Boolean) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true) }
+            onlineOrderRepository.setCustomerOnlineOrderEnabled(customer.id, enabled)
+                .onSuccess { updated ->
+                    _uiState.update { state ->
+                        state.copy(
+                            isSaving = false,
+                            customers = state.customers.map { if (it.id == updated.id) updated else it },
+                            statusMessage = if (enabled) {
+                                "${updated.name} ke liye Online Order ON"
+                            } else {
+                                "${updated.name} ke liye Online Order OFF"
+                            }
+                        )
+                    }
+                    if (_customerDetailState.value.customer?.id == updated.id) {
+                        _customerDetailState.update { it.copy(customer = updated) }
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSaving = false,
+                            errorMessage = err.message ?: "Customer toggle update nahi ho paya"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun createCustomerLoginId(customer: CustomerDto, loginId: String, password: String) {
+        viewModelScope.launch {
+            _onlineOrderState.update {
+                it.copy(isCreatingLogin = true, loginCreationError = null, createdCredentials = null)
+            }
+            onlineOrderRepository.createCustomerLoginId(customer, loginId, password)
+                .onSuccess { creds ->
+                    _onlineOrderState.update {
+                        it.copy(
+                            isCreatingLogin = false,
+                            createdCredentials = creds,
+                            loginCreationError = null
+                        )
+                    }
+                    _uiState.update { state ->
+                        state.copy(
+                            customers = state.customers.map {
+                                if (it.id == customer.id) {
+                                    it.copy(customerLoginId = creds.loginId, onlineOrderEnabled = true)
+                                } else it
+                            },
+                            statusMessage = "Online Order ID '${creds.loginId}' ban gaya!"
+                        )
+                    }
+                    if (_customerDetailState.value.customer?.id == customer.id) {
+                        _customerDetailState.update {
+                            it.copy(
+                                customer = it.customer?.copy(
+                                    customerLoginId = creds.loginId,
+                                    onlineOrderEnabled = true
+                                )
+                            )
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _onlineOrderState.update {
+                        it.copy(
+                            isCreatingLogin = false,
+                            loginCreationError = err.message ?: "Customer Login ID nahi ban paya"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun clearCreatedCustomerCredentials() {
+        _onlineOrderState.update { it.copy(createdCredentials = null, loginCreationError = null) }
+    }
+
+    fun fetchWholesalerOnlineOrders(triggerAlertForNew: Boolean = false) {
+        viewModelScope.launch {
+            _onlineOrderState.update { it.copy(isLoadingOrders = true) }
+            val customerMap = _uiState.value.customers.associateBy { it.id }
+            onlineOrderRepository.fetchWholesalerOnlineOrders(customerMap)
+                .onSuccess { orders ->
+                    _onlineOrderState.update { it.copy(isLoadingOrders = false, orders = orders) }
+                    val newOnes = orders.filter { it.order.statusEnum == OnlineOrderStatus.NEW }
+                    if (!initialOrdersLoaded) {
+                        initialOrdersLoaded = true
+                        // Ring on first load only if there is a fresh NEW order while wholesaler hasn't seen it
+                        val firstUnseen = newOnes.firstOrNull { it.order.id !in alertedOrderIds }
+                        if (firstUnseen != null && _onlineOrderState.value.ringingOrder == null && triggerAlertForNew) {
+                            triggerRingingAlert(firstUnseen)
+                        }
+                    } else if (triggerAlertForNew) {
+                        val incoming = newOnes.firstOrNull { it.order.id !in alertedOrderIds }
+                        if (incoming != null && _onlineOrderState.value.ringingOrder == null) {
+                            triggerRingingAlert(incoming)
+                        }
+                    }
+                }
+                .onFailure {
+                    _onlineOrderState.update { it.copy(isLoadingOrders = false) }
+                }
+        }
+    }
+
+    private fun handleIncomingOrderEvent(orderId: String) {
+        if (orderId in alertedOrderIds) return
+        viewModelScope.launch {
+            val customerMap = _uiState.value.customers.associateBy { it.id }
+            onlineOrderRepository.fetchNewOnlineOrderById(orderId, customerMap)
+                .onSuccess { bundle ->
+                    if (bundle != null) {
+                        _onlineOrderState.update { state ->
+                            val merged = listOf(bundle) + state.orders.filterNot { it.order.id == bundle.order.id }
+                            state.copy(orders = merged)
+                        }
+                        if (bundle.order.statusEnum == OnlineOrderStatus.NEW) {
+                            triggerRingingAlert(bundle)
+                        }
+                    }
+                }
+        }
+    }
+
+    private fun triggerRingingAlert(order: OnlineOrderWithItems) {
+        alertedOrderIds.add(order.order.id)
+        _onlineOrderState.update { it.copy(ringingOrder = order, acceptedOrderPrompt = null) }
+        orderAlertManager.startRinging(order)
+    }
+
+    fun acceptOnlineOrder(order: OnlineOrderWithItems, showBillPrompt: Boolean) {
+        orderAlertManager.stopRinging()
+        viewModelScope.launch {
+            _onlineOrderState.update { state ->
+                state.copy(
+                    ringingOrder = if (state.ringingOrder?.order?.id == order.order.id) null else state.ringingOrder,
+                    updatingOrderIds = state.updatingOrderIds + order.order.id
+                )
+            }
+            onlineOrderRepository.updateOrderStatus(order.order.id, OnlineOrderStatus.ACCEPTED)
+                .onSuccess { updatedDto ->
+                    val updatedBundle = order.copy(order = updatedDto)
+                    _onlineOrderState.update { state ->
+                        state.copy(
+                            updatingOrderIds = state.updatingOrderIds - order.order.id,
+                            orders = state.orders.map { if (it.order.id == order.order.id) updatedBundle else it },
+                            acceptedOrderPrompt = if (showBillPrompt) updatedBundle else state.acceptedOrderPrompt
+                        )
+                    }
+                    _uiState.update { it.copy(statusMessage = "${order.customerName} ka order ACCEPT ho gaya!") }
+                }
+                .onFailure { err ->
+                    _onlineOrderState.update { state ->
+                        state.copy(updatingOrderIds = state.updatingOrderIds - order.order.id)
+                    }
+                    _uiState.update { it.copy(errorMessage = err.message ?: "Order accept nahi ho paya") }
+                }
+        }
+    }
+
+    fun rejectOnlineOrder(order: OnlineOrderWithItems) {
+        orderAlertManager.stopRinging()
+        viewModelScope.launch {
+            _onlineOrderState.update { state ->
+                state.copy(
+                    ringingOrder = if (state.ringingOrder?.order?.id == order.order.id) null else state.ringingOrder,
+                    acceptedOrderPrompt = null,
+                    updatingOrderIds = state.updatingOrderIds + order.order.id
+                )
+            }
+            onlineOrderRepository.updateOrderStatus(order.order.id, OnlineOrderStatus.REJECTED)
+                .onSuccess { updatedDto ->
+                    _onlineOrderState.update { state ->
+                        state.copy(
+                            updatingOrderIds = state.updatingOrderIds - order.order.id,
+                            orders = state.orders.map {
+                                if (it.order.id == order.order.id) it.copy(order = updatedDto) else it
+                            }
+                        )
+                    }
+                    _uiState.update { it.copy(statusMessage = "${order.customerName} ka order REJECT kar diya gaya.") }
+                }
+                .onFailure { err ->
+                    _onlineOrderState.update { state ->
+                        state.copy(updatingOrderIds = state.updatingOrderIds - order.order.id)
+                    }
+                    _uiState.update { it.copy(errorMessage = err.message ?: "Order reject nahi ho paya") }
+                }
+        }
+    }
+
+    fun dismissAcceptedOrderPrompt() {
+        _onlineOrderState.update { it.copy(acceptedOrderPrompt = null) }
+    }
+
+    fun prefillBillFromOnlineOrder(order: OnlineOrderWithItems) {
+        orderAlertManager.stopRinging()
+        _onlineOrderState.update {
+            it.copy(ringingOrder = null, acceptedOrderPrompt = null)
+        }
+        val matchedCustomer = _uiState.value.customers.firstOrNull { it.id == order.order.customerId }
+            ?: CustomerDto(
+                id = order.order.customerId,
+                name = order.customerName.ifBlank { "Restaurant" },
+                phone = order.customerPhone,
+                photoUrl = order.customerPhotoUrl
+            )
+        val rates = _uiState.value.sabjiItems
+        val prefilledItems = order.items.map { ordered ->
+            val matchedRateItem = rates.firstOrNull { !ordered.itemId.isNullOrBlank() && it.id == ordered.itemId }
+                ?: rates.firstOrNull { it.name.equals(ordered.itemName, ignoreCase = true) }
+                ?: rates.firstOrNull {
+                    it.name.contains(ordered.itemName, ignoreCase = true) ||
+                        ordered.itemName.contains(it.name.substringBefore("(").trim(), ignoreCase = true)
+                }
+            val rate = matchedRateItem?.defaultRate ?: 0.0
+            DraftBillItem(
+                itemName = ordered.itemName,
+                quantity = ordered.quantity,
+                unit = ordered.unit,
+                rate = rate,
+                needsRateReview = rate <= 0.0
+            )
+        }
+        _billDraftState.value = BillDraftUiState(
+            selectedCustomer = matchedCustomer,
+            previousDue = matchedCustomer.totalDue,
+            isFetchingDue = true,
+            draftItems = prefilledItems,
+            notes = order.order.notes.orEmpty(),
+            sourceOnlineOrderId = order.order.id
+        )
+        fetchFreshDueForBill(matchedCustomer.id)
+        _uiState.update {
+            it.copy(statusMessage = "${prefilledItems.size} items order se bill mein aa gaye! Rate check karke save karein.")
+        }
+    }
+
+    private fun markOnlineOrderBilled(orderId: String) {
+        viewModelScope.launch {
+            onlineOrderRepository.updateOrderStatus(orderId, OnlineOrderStatus.BILLED)
+                .onSuccess { updated ->
+                    _onlineOrderState.update { state ->
+                        state.copy(
+                            orders = state.orders.map {
+                                if (it.order.id == orderId) it.copy(order = updated) else it
+                            }
+                        )
+                    }
+                }
+        }
+    }
+
+    // ========================================================================
+    // ZERO-PRICE CUSTOMER ORDER PORTAL
+    // ========================================================================
+
+    fun refreshCustomerPortal() {
+        viewModelScope.launch {
+            _customerOrderState.update { it.copy(isLoading = true, errorMessage = null) }
+            val portalRes = onlineOrderRepository.fetchCustomerPortalStatus()
+            val catalogRes = onlineOrderRepository.fetchCustomerCatalog()
+            val ordersRes = onlineOrderRepository.fetchCustomerMyOrders()
+
+            val portal = portalRes.getOrNull()
+            val catalog = catalogRes.getOrDefault(emptyList())
+            val myOrders = ordersRes.getOrDefault(emptyList())
+            val err = portalRes.exceptionOrNull()?.message
+                ?: catalogRes.exceptionOrNull()?.message
+                ?: ordersRes.exceptionOrNull()?.message
+
+            _customerOrderState.update {
+                it.copy(
+                    isLoading = false,
+                    portalStatus = portal ?: it.portalStatus,
+                    catalogItems = catalog,
+                    myOrders = myOrders,
+                    errorMessage = err
+                )
+            }
+        }
+    }
+
+    fun updateCustomerCartQuantity(itemId: String, newQty: Double) {
+        val safeQty = round(max(0.0, newQty) * 1000.0) / 1000.0
+        _customerOrderState.update { state ->
+            val updated = state.cartQuantities.toMutableMap()
+            if (safeQty <= 0.0001) {
+                updated.remove(itemId)
+            } else {
+                updated[itemId] = safeQty
+            }
+            state.copy(cartQuantities = updated, errorMessage = null)
+        }
+    }
+
+    fun updateCustomerOrderNotes(notes: String) {
+        _customerOrderState.update { it.copy(orderNotes = notes) }
+    }
+
+    fun dismissCustomerOrderConfirmation() {
+        _customerOrderState.update { it.copy(orderSubmittedSuccess = false) }
+    }
+
+    fun submitCustomerOnlineOrder() {
+        val state = _customerOrderState.value
+        if (!state.canPlaceOrders) {
+            _customerOrderState.update {
+                it.copy(errorMessage = "Abhi Online Order band hai, baad mein try karein.")
+            }
+            return
+        }
+        val selectedItems = state.catalogItems.mapNotNull { item ->
+            val qty = state.cartQuantities[item.id] ?: 0.0
+            if (qty > 0.0) {
+                PlaceOrderItemPayload(
+                    itemId = item.id,
+                    itemName = item.name,
+                    quantity = qty,
+                    unit = item.unit
+                )
+            } else null
+        }
+        if (selectedItems.isEmpty()) {
+            _customerOrderState.update { it.copy(errorMessage = "Kam se kam ek sabji item chunein") }
+            return
+        }
+
+        viewModelScope.launch {
+            _customerOrderState.update { it.copy(isSubmitting = true, errorMessage = null) }
+            onlineOrderRepository.placeCustomerOrder(state.orderNotes, selectedItems)
+                .onSuccess {
+                    _customerOrderState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            cartQuantities = emptyMap(),
+                            orderNotes = "",
+                            orderSubmittedSuccess = true,
+                            errorMessage = null
+                        )
+                    }
+                    refreshCustomerPortal()
+                }
+                .onFailure { err ->
+                    _customerOrderState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            errorMessage = err.message ?: "Order nahi bhej paye. Dobara try karein."
+                        )
+                    }
                 }
         }
     }

@@ -9,7 +9,9 @@ import com.example.data.model.CustomerOnlineToggleUpdate
 import com.example.data.model.CustomerPortalStatusDto
 import com.example.data.model.EmailPasswordRequest
 import com.example.data.model.OnlineOrderDto
+import com.example.data.model.OnlineOrderInsert
 import com.example.data.model.OnlineOrderItemDto
+import com.example.data.model.OnlineOrderItemInsert
 import com.example.data.model.OnlineOrderStatus
 import com.example.data.model.OnlineOrderStatusUpdate
 import com.example.data.model.OnlineOrderWithItems
@@ -18,6 +20,7 @@ import com.example.data.model.PlaceOrderRpcRequest
 import com.example.data.model.WholesalerSettingsUpsert
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 class OnlineOrderRepository(
     private val mandiRepository: MandiRepository
@@ -260,7 +263,8 @@ class OnlineOrderRepository(
 
     suspend fun placeCustomerOrder(
         notes: String,
-        items: List<PlaceOrderItemPayload>
+        items: List<PlaceOrderItemPayload>,
+        portalStatus: CustomerPortalStatusDto? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val session = mandiRepository.requireValidSession()
@@ -271,23 +275,118 @@ class OnlineOrderRepository(
             if (cleanItems.isEmpty()) {
                 throw IllegalArgumentException("Kam se kam ek valid quantity dalein")
             }
-            val res = mandiRepository.restApi.placeCustomerOnlineOrder(
-                apiKey = SupabaseConfig.anonKey,
-                bearer = "Bearer ${session.accessToken}",
+
+            val cleanNotes = notes.trim()
+            val bearer = "Bearer ${session.accessToken}"
+            val apiKey = SupabaseConfig.anonKey
+
+            // 1. Try secure atomic RPC first (always sending non-null p_notes)
+            val rpcRes = mandiRepository.restApi.placeCustomerOnlineOrder(
+                apiKey = apiKey,
+                bearer = bearer,
                 request = PlaceOrderRpcRequest(
-                    notes = notes.trim().takeIf { it.isNotBlank() },
+                    notes = cleanNotes,
                     items = cleanItems
                 )
             )
-            if (!res.isSuccessful) {
-                val errBody = res.errorBody()?.string().orEmpty()
-                if (errBody.contains("band hai", ignoreCase = true)) {
+            if (rpcRes.isSuccessful) {
+                val rawOrderId = rpcRes.body()?.string().orEmpty().trim().trim('"')
+                if (rawOrderId.isNotBlank()) {
+                    return@runCatching rawOrderId
+                }
+            }
+
+            val rpcErrBody = if (!rpcRes.isSuccessful) rpcRes.errorBody()?.string().orEmpty() else ""
+            val isMissingRpc = rpcRes.code() == 404 ||
+                rpcErrBody.contains("PGRST202", ignoreCase = true) ||
+                rpcErrBody.contains("could not find the function", ignoreCase = true)
+
+            if (!rpcRes.isSuccessful && !isMissingRpc) {
+                if (rpcErrBody.contains("band hai", ignoreCase = true)) {
                     throw IllegalStateException("Abhi Online Order band hai, baad mein try karein.")
                 }
-                throw IllegalStateException("Order nahi bhej paye. Dobara try karein.")
+                throw IllegalStateException(
+                    formatSupabaseError("Order RPC failed", rpcRes.code(), rpcErrBody)
+                )
             }
-            res.body().orEmpty().trim('"')
+
+            // 2. Fallback to direct table insert with exact wholesaler_id, customer_id, status='NEW', notes
+            val portal = portalStatus
+                ?.takeIf { it.wholesalerId.isNotBlank() && it.customerId.isNotBlank() }
+                ?: mandiRepository.fetchCustomerPortalStatusInternal(session.accessToken)
+                ?: throw IllegalStateException(
+                    "Order insert blocked: Customer portal link (customer_id / wholesaler_id) missing. Run supabase_schema.sql."
+                )
+
+            if (portal.wholesalerId.isBlank() || portal.customerId.isBlank()) {
+                throw IllegalStateException(
+                    "Order insert blocked: wholesaler_id='${portal.wholesalerId}', customer_id='${portal.customerId}' is empty."
+                )
+            }
+
+            val orderRes = mandiRepository.restApi.insertOnlineOrder(
+                apiKey = apiKey,
+                bearer = bearer,
+                order = OnlineOrderInsert(
+                    wholesalerId = portal.wholesalerId,
+                    customerId = portal.customerId,
+                    status = "NEW",
+                    notes = cleanNotes.takeIf { it.isNotBlank() }
+                )
+            )
+            if (!orderRes.isSuccessful) {
+                val errBody = orderRes.errorBody()?.string().orEmpty()
+                throw IllegalStateException(
+                    formatSupabaseError("online_orders insert failed", orderRes.code(), errBody)
+                )
+            }
+            val createdOrder = orderRes.body()?.firstOrNull()
+                ?: throw IllegalStateException(
+                    "online_orders insert returned empty row (check SELECT RLS policy for customer)."
+                )
+
+            val itemInserts = cleanItems.map { item ->
+                OnlineOrderItemInsert(
+                    orderId = createdOrder.id,
+                    itemId = item.itemId?.takeIf { it.isNotBlank() },
+                    itemName = item.itemName,
+                    quantity = item.quantity,
+                    unit = item.unit
+                )
+            }
+            val itemsRes = mandiRepository.restApi.insertOnlineOrderItems(
+                apiKey = apiKey,
+                bearer = bearer,
+                items = itemInserts
+            )
+            if (!itemsRes.isSuccessful) {
+                val errBody = itemsRes.errorBody()?.string().orEmpty()
+                throw IllegalStateException(
+                    formatSupabaseError("online_order_items insert failed", itemsRes.code(), errBody)
+                )
+            }
+
+            createdOrder.id
         }
+    }
+
+    private fun formatSupabaseError(prefix: String, httpCode: Int, rawBody: String): String {
+        val parsed = runCatching {
+            val json = JSONObject(rawBody)
+            val code = json.optString("code").takeIf { it.isNotBlank() }
+            val msg = json.optString("message").takeIf { it.isNotBlank() }
+            val details = json.optString("details").takeIf { it.isNotBlank() && it != "null" }
+            val hint = json.optString("hint").takeIf { it.isNotBlank() && it != "null" }
+            buildString {
+                if (code != null) append("[$code] ")
+                append(msg ?: rawBody.take(220))
+                if (details != null) append(" | $details")
+                if (hint != null) append(" | Hint: $hint")
+            }
+        }.getOrElse {
+            rawBody.trim().take(260).ifBlank { "No response body from Supabase" }
+        }
+        return "$prefix (HTTP $httpCode): $parsed"
     }
 
     private suspend fun attachItems(

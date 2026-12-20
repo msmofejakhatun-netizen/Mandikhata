@@ -113,8 +113,25 @@ data class PlaceOrderItemPayload(
 
 @JsonClass(generateAdapter = true)
 data class PlaceOrderRpcRequest(
-    @Json(name = "p_notes") val notes: String?,
+    @Json(name = "p_notes") val notes: String = "",
     @Json(name = "p_items") val items: List<PlaceOrderItemPayload>
+)
+
+@JsonClass(generateAdapter = true)
+data class OnlineOrderInsert(
+    @Json(name = "wholesaler_id") val wholesalerId: String,
+    @Json(name = "customer_id") val customerId: String,
+    @Json(name = "status") val status: String = "NEW",
+    @Json(name = "notes") val notes: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class OnlineOrderItemInsert(
+    @Json(name = "order_id") val orderId: String,
+    @Json(name = "item_id") val itemId: String? = null,
+    @Json(name = "item_name") val itemName: String,
+    @Json(name = "quantity") val quantity: Double,
+    @Json(name = "unit") val unit: String
 )
 
 data class OnlineOrderWithItems(

@@ -229,8 +229,8 @@ grant execute on function public.get_customer_catalog() to authenticated;
 
 -- Atomic order placement helper (validates ON/OFF flags & forces status='NEW')
 create or replace function public.place_customer_online_order(
-    p_notes text,
-    p_items jsonb
+    p_notes text default null,
+    p_items jsonb default '[]'::jsonb
 )
 returns uuid
 language plpgsql
@@ -467,6 +467,47 @@ create policy "Wholesaler deletes own transactions"
     on public.transactions for delete
     using (auth.uid() = user_id);
 
+-- Helper functions (SECURITY DEFINER) so customer RLS policies on
+-- online_orders / online_order_items can verify ownership without granting
+-- customers SELECT access to public.customers (total_due) or wholesaler_settings.
+create or replace function public.is_linked_customer(p_customer_id uuid)
+returns boolean
+language sql
+security definer
+set search_path = public
+stable
+as $$
+    select exists (
+        select 1 from public.customers c
+        where c.id = p_customer_id
+          and c.customer_auth_id = auth.uid()
+    );
+$$;
+
+revoke all on function public.is_linked_customer(uuid) from public;
+grant execute on function public.is_linked_customer(uuid) to authenticated;
+
+create or replace function public.can_customer_place_order(p_customer_id uuid, p_wholesaler_id uuid)
+returns boolean
+language sql
+security definer
+set search_path = public
+stable
+as $$
+    select exists (
+        select 1 from public.customers c
+        left join public.wholesaler_settings ws on ws.user_id = c.user_id
+        where c.id = p_customer_id
+          and c.user_id = p_wholesaler_id
+          and c.customer_auth_id = auth.uid()
+          and c.online_order_enabled = true
+          and coalesce(ws.online_order_enabled, true) = true
+    );
+$$;
+
+revoke all on function public.can_customer_place_order(uuid, uuid) from public;
+grant execute on function public.can_customer_place_order(uuid, uuid) to authenticated;
+
 -- ONLINE ORDERS policies (wholesaler full manage, customer own read + NEW insert only)
 drop policy if exists "Wholesaler reads own online_orders" on public.online_orders;
 create policy "Wholesaler reads own online_orders"
@@ -476,28 +517,14 @@ create policy "Wholesaler reads own online_orders"
 drop policy if exists "Customer reads own online_orders" on public.online_orders;
 create policy "Customer reads own online_orders"
     on public.online_orders for select
-    using (
-        exists (
-            select 1 from public.customers c
-            where c.id = online_orders.customer_id
-              and c.customer_auth_id = auth.uid()
-        )
-    );
+    using (public.is_linked_customer(online_orders.customer_id));
 
 drop policy if exists "Customer inserts own NEW online_orders" on public.online_orders;
 create policy "Customer inserts own NEW online_orders"
     on public.online_orders for insert
     with check (
         status = 'NEW'
-        and exists (
-            select 1 from public.customers c
-            left join public.wholesaler_settings ws on ws.user_id = c.user_id
-            where c.id = online_orders.customer_id
-              and c.user_id = online_orders.wholesaler_id
-              and c.customer_auth_id = auth.uid()
-              and c.online_order_enabled = true
-              and coalesce(ws.online_order_enabled, true) = true
-        )
+        and public.can_customer_place_order(online_orders.customer_id, online_orders.wholesaler_id)
     );
 
 drop policy if exists "Wholesaler updates own online_orders" on public.online_orders;
@@ -529,9 +556,8 @@ create policy "Customer reads own online_order_items"
     using (
         exists (
             select 1 from public.online_orders o
-            inner join public.customers c on c.id = o.customer_id
             where o.id = online_order_items.order_id
-              and c.customer_auth_id = auth.uid()
+              and public.is_linked_customer(o.customer_id)
         )
     );
 
@@ -541,10 +567,9 @@ create policy "Customer inserts own online_order_items"
     with check (
         exists (
             select 1 from public.online_orders o
-            inner join public.customers c on c.id = o.customer_id
             where o.id = online_order_items.order_id
               and o.status = 'NEW'
-              and c.customer_auth_id = auth.uid()
+              and public.is_linked_customer(o.customer_id)
         )
     );
 
@@ -601,3 +626,6 @@ drop policy if exists "Public reads customer photos" on storage.objects;
 create policy "Public reads customer photos"
     on storage.objects for select
     using (bucket_id = 'customer-photos');
+
+-- Reload PostgREST schema cache so new tables/columns/RPCs work immediately
+notify pgrst, 'reload schema';

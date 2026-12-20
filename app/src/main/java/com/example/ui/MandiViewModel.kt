@@ -1074,6 +1074,17 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
                 .onSuccess { orders ->
                     _onlineOrderState.update { it.copy(isLoadingOrders = false, orders = orders) }
                     val newOnes = orders.filter { it.order.statusEnum == OnlineOrderStatus.NEW }
+                    val activeRingingId = _onlineOrderState.value.ringingOrder?.order?.id
+                    if (activeRingingId != null && newOnes.none { it.order.id == activeRingingId }) {
+                        orderAlertManager.stopRingingIfOrderMatches(activeRingingId)
+                        _onlineOrderState.update { state ->
+                            if (state.ringingOrder?.order?.id == activeRingingId) {
+                                state.copy(ringingOrder = null)
+                            } else {
+                                state
+                            }
+                        }
+                    }
                     if (!initialOrdersLoaded) {
                         initialOrdersLoaded = true
                         // Ring on first load only if there is a fresh NEW order while wholesaler hasn't seen it
@@ -1319,7 +1330,11 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             _customerOrderState.update { it.copy(isSubmitting = true, errorMessage = null) }
-            onlineOrderRepository.placeCustomerOrder(state.orderNotes, selectedItems)
+            onlineOrderRepository.placeCustomerOrder(
+                notes = state.orderNotes,
+                items = selectedItems,
+                portalStatus = state.portalStatus
+            )
                 .onSuccess {
                     _customerOrderState.update {
                         it.copy(
@@ -1336,7 +1351,9 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
                     _customerOrderState.update {
                         it.copy(
                             isSubmitting = false,
-                            errorMessage = err.message ?: "Order nahi bhej paye. Dobara try karein."
+                            errorMessage = err.message
+                                ?: err.javaClass.simpleName
+                                ?: "Unknown error placing order"
                         )
                     }
                 }

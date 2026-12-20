@@ -14,7 +14,9 @@ import com.example.data.model.CustomerPortalStatusDto
 import com.example.data.model.CustomerUpdate
 import com.example.data.model.EmailPasswordRequest
 import com.example.data.model.OnlineOrderDto
+import com.example.data.model.OnlineOrderInsert
 import com.example.data.model.OnlineOrderItemDto
+import com.example.data.model.OnlineOrderItemInsert
 import com.example.data.model.OnlineOrderStatusUpdate
 import com.example.data.model.PkceTokenRequest
 import com.example.data.model.PlaceOrderRpcRequest
@@ -329,12 +331,28 @@ interface SupabaseRestApi {
         @Header("Authorization") bearer: String
     ): Response<List<CustomerCatalogItemDto>>
 
+    @Headers("Prefer: return=representation")
+    @POST("rest/v1/online_orders")
+    suspend fun insertOnlineOrder(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Body order: OnlineOrderInsert
+    ): Response<List<OnlineOrderDto>>
+
+    @Headers("Prefer: return=representation")
+    @POST("rest/v1/online_order_items")
+    suspend fun insertOnlineOrderItems(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Body items: List<OnlineOrderItemInsert>
+    ): Response<List<OnlineOrderItemDto>>
+
     @POST("rest/v1/rpc/place_customer_online_order")
     suspend fun placeCustomerOnlineOrder(
         @Header("apikey") apiKey: String,
         @Header("Authorization") bearer: String,
         @Body request: PlaceOrderRpcRequest
-    ): Response<String>
+    ): Response<ResponseBody>
 
     // --- STORAGE ---
     @Headers("x-upsert: true")

@@ -515,7 +515,7 @@ private fun WholesalerOrderCard(
                     ) {
                         Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Turant Bill Banao (Auto Rates)")
+                        Text("Bill Banayein")
                     }
                 }
                 else -> Unit

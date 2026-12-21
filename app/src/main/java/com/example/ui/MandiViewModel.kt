@@ -4,9 +4,11 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.SupabaseConfig
 import com.example.data.SupabaseCredentialSource
 import com.example.data.auth.SessionStore
+import com.example.data.model.AppConfigDto
 import com.example.data.model.BillDto
 import com.example.data.model.BillItemDto
 import com.example.data.model.CreatedCustomerCredentials
@@ -27,6 +29,7 @@ import com.example.data.remote.SupabaseRealtimeManager
 import com.example.data.repository.EmailAuthResult
 import com.example.data.repository.MandiRepository
 import com.example.data.repository.OnlineOrderRepository
+import com.example.service.OnlineOrderForegroundService
 import com.example.util.Formatters
 import com.example.util.OrderAlertManager
 import kotlinx.coroutines.Job
@@ -126,7 +129,8 @@ data class BillDraftUiState(
     val paymentMode: PaymentMode = PaymentMode.UPI,
     val notes: String = "",
     val isSubmitting: Boolean = false,
-    val sourceOnlineOrderId: String? = null
+    val sourceOnlineOrderId: String? = null,
+    val openVerifyBagImmediately: Boolean = false
 ) {
     val todayTotal: Double
         get() = round(draftItems.sumOf { it.totalPrice } * 100.0) / 100.0
@@ -176,13 +180,23 @@ data class CustomerOrderUiState(
         get() = portalStatus?.canPlaceOrders ?: true
 }
 
+data class AppUpdateUiState(
+    val isChecking: Boolean = false,
+    val availableUpdate: AppConfigDto? = null,
+    val isForceUpdate: Boolean = false,
+    val dismissedForSession: Boolean = false
+) {
+    val shouldShowDialog: Boolean
+        get() = availableUpdate != null && (isForceUpdate || !dismissedForSession)
+}
+
 class MandiViewModel(application: Application) : AndroidViewModel(application) {
 
     private val sessionStore = SessionStore(application.applicationContext)
     private val repository = MandiRepository(application.applicationContext, sessionStore)
     private val onlineOrderRepository = OnlineOrderRepository(repository)
     private val realtimeManager = SupabaseRealtimeManager()
-    private val orderAlertManager = OrderAlertManager(application.applicationContext)
+    private val orderAlertManager = OrderAlertManager.getInstance(application.applicationContext)
 
     private val _uiState = MutableStateFlow(MandiUiState())
     val uiState: StateFlow<MandiUiState> = _uiState.asStateFlow()
@@ -198,6 +212,9 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _customerOrderState = MutableStateFlow(CustomerOrderUiState())
     val customerOrderState: StateFlow<CustomerOrderUiState> = _customerOrderState.asStateFlow()
+
+    private val _appUpdateState = MutableStateFlow(AppUpdateUiState())
+    val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
 
     private val alertedOrderIds = mutableSetOf<String>()
     private var initialOrdersLoaded = false
@@ -218,6 +235,9 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             repository.loadSavedRuntimeCredentials()
+            alertedOrderIds.addAll(sessionStore.getAlertedOrderIds())
+            val savedOnlineEnabled = sessionStore.getOnlineOrderEnabled()
+            _onlineOrderState.update { it.copy(onlineOrderEnabled = savedOnlineEnabled) }
             _uiState.update {
                 it.copy(
                     isSupabaseConfigured = SupabaseConfig.isConfigured,
@@ -225,6 +245,7 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
                     hasBuildConfigSecrets = SupabaseConfig.hasBuildConfigOrEnvSecrets
                 )
             }
+            checkForAppUpdate(manual = false)
             repository.sessionFlow.collect { session ->
                 val previous = _uiState.value.session
                 _uiState.update {
@@ -237,9 +258,9 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 if (session == null) {
-                    stopWholesalerListeners()
+                    stopWholesalerListeners(stopBackgroundService = true)
                 } else if (session.role == UserRole.CUSTOMER) {
-                    stopWholesalerListeners()
+                    stopWholesalerListeners(stopBackgroundService = true)
                     if (previous?.userId != session.userId || _customerOrderState.value.catalogItems.isEmpty()) {
                         refreshCustomerPortal()
                     }
@@ -255,11 +276,15 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
-        stopWholesalerListeners()
+        // Keep OnlineOrderForegroundService running in the background after UI closes.
+        stopWholesalerListeners(stopBackgroundService = false)
     }
 
     private fun startWholesalerListeners(session: SupabaseSession) {
         realtimeManager.connect(session.userId, session.accessToken)
+        if (_onlineOrderState.value.onlineOrderEnabled) {
+            OnlineOrderForegroundService.start(getApplication())
+        }
         if (orderPollJob?.isActive == true) return
         orderPollJob = viewModelScope.launch {
             while (isActive && _uiState.value.session?.role == UserRole.WHOLESALER) {
@@ -269,13 +294,92 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun stopWholesalerListeners() {
+    private fun stopWholesalerListeners(stopBackgroundService: Boolean) {
         orderPollJob?.cancel()
         orderPollJob = null
         realtimeManager.disconnect()
-        orderAlertManager.stopRinging()
+        if (stopBackgroundService) {
+            OnlineOrderForegroundService.stop(getApplication())
+            orderAlertManager.stopRinging()
+            alertedOrderIds.clear()
+        }
         initialOrdersLoaded = false
-        alertedOrderIds.clear()
+    }
+
+    fun checkForAppUpdate(manual: Boolean = false) {
+        viewModelScope.launch {
+            if (_appUpdateState.value.isChecking) return@launch
+            _appUpdateState.update { it.copy(isChecking = true) }
+            repository.fetchAppConfig()
+                .onSuccess { config ->
+                    if (config == null) {
+                        _appUpdateState.update { it.copy(isChecking = false) }
+                        if (manual) {
+                            _uiState.update { it.copy(statusMessage = "App latest version par hai (v${BuildConfig.VERSION_NAME})") }
+                        }
+                        return@onSuccess
+                    }
+                    val currentCode = BuildConfig.VERSION_CODE
+                    val isForced = config.forceUpdate || currentCode < config.minSupportedVersionCode
+                    val hasNewer = config.latestVersionCode > currentCode || currentCode < config.minSupportedVersionCode
+                    if (hasNewer) {
+                        _appUpdateState.update {
+                            it.copy(
+                                isChecking = false,
+                                availableUpdate = config,
+                                isForceUpdate = isForced,
+                                dismissedForSession = if (manual) false else it.dismissedForSession
+                            )
+                        }
+                    } else {
+                        _appUpdateState.update {
+                            it.copy(isChecking = false, availableUpdate = null, isForceUpdate = false)
+                        }
+                        if (manual) {
+                            _uiState.update { it.copy(statusMessage = "App latest version par hai (v${BuildConfig.VERSION_NAME})") }
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _appUpdateState.update { it.copy(isChecking = false) }
+                    if (manual) {
+                        _uiState.update {
+                            it.copy(errorMessage = err.message ?: "Update check nahi ho paya")
+                        }
+                    }
+                }
+        }
+    }
+
+    fun dismissAppUpdateDialog() {
+        _appUpdateState.update { state ->
+            if (state.isForceUpdate) state else state.copy(dismissedForSession = true)
+        }
+    }
+
+    fun consumeOpenVerifyBag() {
+        _billDraftState.update { it.copy(openVerifyBagImmediately = false) }
+    }
+
+    fun openOrderFromNotification(orderId: String) {
+        if (orderId.isBlank()) return
+        viewModelScope.launch {
+            val customerMap = _uiState.value.customers.associateBy { it.id }
+            onlineOrderRepository.fetchNewOnlineOrderById(orderId, customerMap)
+                .onSuccess { bundle ->
+                    if (bundle != null && bundle.order.statusEnum == OnlineOrderStatus.NEW) {
+                        _onlineOrderState.update { state ->
+                            val merged = listOf(bundle) + state.orders.filterNot { it.order.id == bundle.order.id }
+                            state.copy(orders = merged, ringingOrder = bundle, acceptedOrderPrompt = null)
+                        }
+                        alertedOrderIds.add(bundle.order.id)
+                        sessionStore.markOrderAlerted(bundle.order.id)
+                        if (!orderAlertManager.isCurrentlyRingingOrder(bundle.order.id)) {
+                            orderAlertManager.startRinging(bundle)
+                        }
+                    }
+                }
+        }
     }
 
     fun saveSupabaseCredentials(url: String, anonKey: String, onSaved: () -> Unit = {}) {
@@ -486,7 +590,7 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
 
     fun signOut() {
         viewModelScope.launch {
-            stopWholesalerListeners()
+            stopWholesalerListeners(stopBackgroundService = true)
             repository.signOut()
             _uiState.update {
                 MandiUiState(
@@ -955,7 +1059,13 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             onlineOrderRepository.fetchWholesalerOnlineOrderEnabled()
                 .onSuccess { enabled ->
+                    sessionStore.setOnlineOrderEnabled(enabled)
                     _onlineOrderState.update { it.copy(onlineOrderEnabled = enabled) }
+                    if (enabled && _uiState.value.session?.role == UserRole.WHOLESALER) {
+                        OnlineOrderForegroundService.start(getApplication())
+                    } else {
+                        OnlineOrderForegroundService.stop(getApplication())
+                    }
                 }
         }
     }
@@ -965,7 +1075,13 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
             _onlineOrderState.update { it.copy(isTogglingGlobal = true, onlineOrderEnabled = enabled) }
             onlineOrderRepository.setWholesalerOnlineOrderEnabled(enabled)
                 .onSuccess { saved ->
+                    sessionStore.setOnlineOrderEnabled(saved)
                     _onlineOrderState.update { it.copy(isTogglingGlobal = false, onlineOrderEnabled = saved) }
+                    if (saved) {
+                        OnlineOrderForegroundService.start(getApplication())
+                    } else {
+                        OnlineOrderForegroundService.stop(getApplication())
+                    }
                     _uiState.update {
                         it.copy(
                             statusMessage = if (saved) {
@@ -1126,6 +1242,7 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun triggerRingingAlert(order: OnlineOrderWithItems) {
         alertedOrderIds.add(order.order.id)
+        viewModelScope.launch { sessionStore.markOrderAlerted(order.order.id) }
         _onlineOrderState.update { it.copy(ringingOrder = order, acceptedOrderPrompt = null) }
         orderAlertManager.startRinging(order)
     }
@@ -1230,11 +1347,12 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
             isFetchingDue = true,
             draftItems = prefilledItems,
             notes = order.order.notes.orEmpty(),
-            sourceOnlineOrderId = order.order.id
+            sourceOnlineOrderId = order.order.id,
+            openVerifyBagImmediately = true
         )
         fetchFreshDueForBill(matchedCustomer.id)
         _uiState.update {
-            it.copy(statusMessage = "${prefilledItems.size} items order se bill mein aa gaye! Rate check karke save karein.")
+            it.copy(statusMessage = "${prefilledItems.size} ordered items ready! Rate check/edit karke bill confirm karein.")
         }
     }
 

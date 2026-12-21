@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -49,9 +50,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -79,6 +86,7 @@ fun VerifyBagSheet(
     onSelectCustomerClick: () -> Unit,
     onEditItem: (DraftBillItem) -> Unit,
     onQuickQtyDelta: (DraftBillItem, Double) -> Unit,
+    onQuickRateChange: (DraftBillItem, Double) -> Unit,
     onRemoveItem: (String) -> Unit,
     onPaidAmountChange: (String) -> Unit,
     onPaymentModeChange: (PaymentMode) -> Unit,
@@ -266,6 +274,7 @@ fun VerifyBagSheet(
                                     val step = if (line.quantity < 1.0) 0.5 else 1.0
                                     onQuickQtyDelta(line, step)
                                 },
+                                onRateChange = { newRate -> onQuickRateChange(line, newRate) },
                                 onDelete = { onRemoveItem(line.localId) }
                             )
                             if (idx < draftState.draftItems.lastIndex) {
@@ -478,10 +487,22 @@ private fun BagVerifyItemRow(
     onEdit: () -> Unit,
     onDecrement: () -> Unit,
     onIncrement: () -> Unit,
+    onRateChange: (Double) -> Unit,
     onDelete: () -> Unit
 ) {
     val mandiColors = LocalMandiColors.current
     val needsRate = item.needsRateReview || item.rate <= 0.0
+    var rateText by remember(item.localId) {
+        mutableStateOf(if (item.rate > 0.0) Formatters.formatQuantity(item.rate) else "")
+    }
+    LaunchedEffect(item.rate) {
+        val currentParsed = rateText.toDoubleOrNull()
+        if (currentParsed == null && item.rate > 0.0) {
+            rateText = Formatters.formatQuantity(item.rate)
+        } else if (currentParsed != null && kotlin.math.abs(currentParsed - item.rate) > 0.001) {
+            rateText = if (item.rate > 0.0) Formatters.formatQuantity(item.rate) else ""
+        }
+    }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -613,6 +634,71 @@ private fun BagVerifyItemRow(
                                 modifier = Modifier.size(16.dp)
                             )
                         }
+                    }
+                }
+
+                // Inline editable Rate / Price box
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (needsRate) mandiColors.saleContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (needsRate) mandiColors.saleText else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier.height(38.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "₹",
+                            style = MonoAmountSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (needsRate) mandiColors.saleText else MaterialTheme.colorScheme.primary
+                        )
+                        BasicTextField(
+                            value = rateText,
+                            onValueChange = { raw ->
+                                val clean = raw.filter { it.isDigit() || it == '.' }
+                                if (clean.count { it == '.' } <= 1) {
+                                    rateText = clean
+                                    val parsed = clean.toDoubleOrNull()
+                                    if (parsed != null && parsed >= 0.0) {
+                                        onRateChange(parsed)
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            textStyle = MonoAmountSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = if (needsRate) mandiColors.saleText else MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .width(52.dp)
+                                .testTag("bag_inline_rate_${item.localId}"),
+                            decorationBox = { inner ->
+                                Box(contentAlignment = Alignment.CenterStart) {
+                                    if (rateText.isEmpty()) {
+                                        Text(
+                                            text = "Rate",
+                                            style = MonoAmountSmall,
+                                            color = mandiColors.saleText.copy(alpha = 0.7f)
+                                        )
+                                    }
+                                    inner()
+                                }
+                            }
+                        )
+                        Text(
+                            text = "/${item.unit}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
                     }
                 }
 

@@ -388,7 +388,7 @@ fun IncomingOrderAlertDialog(
                                 Icon(Icons.Rounded.ReceiptLong, contentDescription = null)
                                 Spacer(Modifier.width(10.dp))
                                 Text(
-                                    text = "Turant Bill Banao (Auto-Fill Rates)",
+                                    text = "Abhi Bill Banayein",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -401,7 +401,7 @@ fun IncomingOrderAlertDialog(
                                     .height(48.dp)
                                     .testTag("alert_bill_later_button")
                             ) {
-                                Text("Baad Mein Bill Banaunga")
+                                Text("Baad Mein Bill Banayein")
                             }
                         }
                     }

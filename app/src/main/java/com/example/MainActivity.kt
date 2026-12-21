@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -70,6 +71,7 @@ import com.example.data.model.CustomerDto
 import com.example.data.model.UserRole
 import com.example.ui.MandiViewModel
 import com.example.ui.components.AddEditCustomerSheet
+import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.CreateCustomerLoginSheet
 import com.example.ui.components.IncomingOrderAlertDialog
 import com.example.ui.components.ReceivePaymentSheet
@@ -83,6 +85,7 @@ import com.example.ui.screens.SabjiRatesScreen
 import com.example.ui.screens.SupabaseConfigScreen
 import com.example.ui.screens.VasooliLedgerScreen
 import com.example.ui.theme.MandiKhataTheme
+import com.example.util.OrderAlertManager
 import com.example.util.Formatters
 
 private const val ROUTE_DASHBOARD = "dashboard"
@@ -144,6 +147,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableShowWhenLocked()
         enableEdgeToEdge()
         handleDeepLinkIntent(intent)
 
@@ -157,6 +161,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun enableShowWhenLocked() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -164,6 +181,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleDeepLinkIntent(intent: Intent?) {
+        val openOrderId = intent?.getStringExtra(OrderAlertManager.EXTRA_OPEN_ORDER_ID)
+        if (!openOrderId.isNullOrBlank()) {
+            intent.removeExtra(OrderAlertManager.EXTRA_OPEN_ORDER_ID)
+            viewModel.openOrderFromNotification(openOrderId)
+        }
         val data: Uri = intent?.data ?: return
         if (data.scheme == "mandikhata" && data.host == "auth-callback") {
             viewModel.handleAuthRedirect(data)
@@ -192,6 +214,7 @@ private fun MandiKhataRoot(
     val billDraftState by viewModel.billDraftState.collectAsStateWithLifecycle()
     val onlineOrderState by viewModel.onlineOrderState.collectAsStateWithLifecycle()
     val customerOrderState by viewModel.customerOrderState.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
 
@@ -225,6 +248,20 @@ private fun MandiKhataRoot(
             CircularProgressIndicator()
         }
         return
+    }
+
+    if (appUpdateState.shouldShowDialog) {
+        appUpdateState.availableUpdate?.let { updateConfig ->
+            AppUpdateDialog(
+                config = updateConfig,
+                currentVersionName = BuildConfig.VERSION_NAME,
+                isForceUpdate = appUpdateState.isForceUpdate,
+                onUpdateNow = { url ->
+                    runCatching { onLaunchExternalUrl(Uri.parse(url)) }
+                },
+                onLater = viewModel::dismissAppUpdateDialog
+            )
+        }
     }
 
     var showManualConfigScreen by remember { mutableStateOf(false) }
@@ -414,7 +451,7 @@ private fun MandiKhataRoot(
                             state = onlineOrderState,
                             onToggleGlobalOnlineOrder = viewModel::toggleGlobalOnlineOrder,
                             onRefresh = { viewModel.fetchWholesalerOnlineOrders(triggerAlertForNew = false) },
-                            onAcceptOrder = { order -> viewModel.acceptOnlineOrder(order, showBillPrompt = false) },
+                            onAcceptOrder = { order -> viewModel.acceptOnlineOrder(order, showBillPrompt = true) },
                             onRejectOrder = viewModel::rejectOnlineOrder,
                             onCreateBillFromOrder = { order ->
                                 viewModel.prefillBillFromOnlineOrder(order)
@@ -440,6 +477,7 @@ private fun MandiKhataRoot(
                             onPaidAmountChange = viewModel::updateDraftPaidAmount,
                             onPaymentModeChange = viewModel::updateDraftPaymentMode,
                             onNotesChange = viewModel::updateDraftNotes,
+                            onConsumeOpenVerifyBag = viewModel::consumeOpenVerifyBag,
                             onSaveBill = { onSaved ->
                                 viewModel.saveCurrentBill { bundle ->
                                     onSaved(bundle)
@@ -464,6 +502,8 @@ private fun MandiKhataRoot(
                             session = uiState.session,
                             customers = uiState.customers,
                             transactions = uiState.transactions,
+                            isCheckingUpdate = appUpdateState.isChecking,
+                            onCheckForUpdate = { viewModel.checkForAppUpdate(manual = true) },
                             onCustomerClick = { customer ->
                                 viewModel.loadCustomerLedger(customer.id)
                                 navController.navigate("customer_detail/${customer.id}")

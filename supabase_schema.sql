@@ -627,5 +627,30 @@ create policy "Public reads customer photos"
     on storage.objects for select
     using (bucket_id = 'customer-photos');
 
+-- ============================================================================
+-- APP VERSION CHECK / IN-APP UPDATE CONFIG (PUBLIC READ-ONLY)
+-- ============================================================================
+create table if not exists public.app_config (
+    id text primary key default 'android',
+    latest_version_code integer not null default 1,
+    latest_version_name text not null default '1.0.0',
+    min_supported_version_code integer not null default 1,
+    apk_download_url text not null default '',
+    release_notes text default 'Naye features aur bug fixes',
+    force_update boolean not null default false,
+    updated_at timestamptz not null default now()
+);
+
+alter table public.app_config enable row level security;
+
+drop policy if exists "Anyone can read app_config" on public.app_config;
+create policy "Anyone can read app_config"
+    on public.app_config for select
+    using (true);
+
+insert into public.app_config (id, latest_version_code, latest_version_name, min_supported_version_code, apk_download_url, release_notes, force_update)
+values ('android', 1, '1.0', 1, '', 'Naye features aur bug fixes', false)
+on conflict (id) do nothing;
+
 -- Reload PostgREST schema cache so new tables/columns/RPCs work immediately
 notify pgrst, 'reload schema';

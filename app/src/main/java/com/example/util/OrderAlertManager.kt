@@ -14,6 +14,7 @@ import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -25,14 +26,17 @@ import com.example.R
 import com.example.data.model.OnlineOrderWithItems
 
 /**
- * Zomato Partner–style looping custom ringtone (`R.raw.order_ring`), vibration,
- * and high-priority alarm notification manager for incoming MandiKhata online orders.
+ * Process-wide singleton Zomato Partner–style looping custom ringtone (`R.raw.order_ring`),
+ * vibration, WakeLock screen wake, and high-priority alarm notification manager shared
+ * between MandiViewModel and OnlineOrderForegroundService so there is never a duplicate alarm.
  */
-class OrderAlertManager(private val appContext: Context) {
+class OrderAlertManager private constructor(private val appContext: Context) {
 
     private var mediaPlayer: MediaPlayer? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     private var isRinging: Boolean = false
-    private var activeOrderId: String? = null
+    var activeOrderId: String? = null
+        private set
 
     private val vibrator: Vibrator? by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -53,7 +57,7 @@ class OrderAlertManager(private val appContext: Context) {
             val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 ?: return
 
-            // Remove the old v1 channel so Android doesn't retain stale cached sound settings.
+            // Remove legacy v1 channel so Android doesn't retain stale cached sound settings.
             runCatching {
                 if (manager.getNotificationChannel(LEGACY_CHANNEL_ID) != null) {
                     manager.deleteNotificationChannel(LEGACY_CHANNEL_ID)
@@ -81,9 +85,15 @@ class OrderAlertManager(private val appContext: Context) {
     }
 
     @Synchronized
+    fun isCurrentlyRingingOrder(orderId: String): Boolean {
+        return isRinging && activeOrderId == orderId
+    }
+
+    @Synchronized
     fun startRinging(order: OnlineOrderWithItems) {
         ensureNotificationChannel()
         activeOrderId = order.order.id
+        acquireScreenWakeLock()
         if (!isRinging) {
             isRinging = true
             startLoopingRingtone()
@@ -97,6 +107,7 @@ class OrderAlertManager(private val appContext: Context) {
         isRinging = false
         activeOrderId = null
         releaseMediaPlayer()
+        releaseWakeLock()
 
         runCatching {
             vibrator?.cancel()
@@ -109,6 +120,33 @@ class OrderAlertManager(private val appContext: Context) {
     fun stopRingingIfOrderMatches(orderId: String) {
         if (activeOrderId == orderId) {
             stopRinging()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquireScreenWakeLock() {
+        runCatching {
+            val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            releaseWakeLock()
+            val lock = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
+                "MandiKhata:OnlineOrderWakeLock"
+            )
+            lock.setReferenceCounted(false)
+            lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+            wakeLock = lock
+        }
+    }
+
+    private fun releaseWakeLock() {
+        val lock = wakeLock
+        wakeLock = null
+        if (lock != null) {
+            runCatching {
+                if (lock.isHeld) {
+                    lock.release()
+                }
+            }
         }
     }
 
@@ -146,9 +184,7 @@ class OrderAlertManager(private val appContext: Context) {
             ) ?: return false
             created = mp
             mp.isLooping = true
-            mp.setOnErrorListener { _, _, _ ->
-                false
-            }
+            mp.setOnErrorListener { _, _, _ -> false }
             mp.start()
             mediaPlayer = mp
             true
@@ -201,7 +237,8 @@ class OrderAlertManager(private val appContext: Context) {
         }
 
         val intent = Intent(appContext, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_ORDER_ID, order.order.id)
         }
         val pendingIntent = PendingIntent.getActivity(
             appContext,
@@ -263,8 +300,19 @@ class OrderAlertManager(private val appContext: Context) {
 
     companion object {
         const val CHANNEL_ID = "mandikhata_online_order_alarm_v2"
+        const val EXTRA_OPEN_ORDER_ID = "extra_open_order_id"
         private const val LEGACY_CHANNEL_ID = "mandikhata_online_orders"
         private const val NOTIFICATION_ID = 4201
+        private const val WAKE_LOCK_TIMEOUT_MS = 45_000L
         private val VIBRATION_PATTERN = longArrayOf(0L, 600L, 300L, 600L, 500L)
+
+        @Volatile
+        private var INSTANCE: OrderAlertManager? = null
+
+        fun getInstance(context: Context): OrderAlertManager {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: OrderAlertManager(context.applicationContext).also { INSTANCE = it }
+            }
+        }
     }
 }

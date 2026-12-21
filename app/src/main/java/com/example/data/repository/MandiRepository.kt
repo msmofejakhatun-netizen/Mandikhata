@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import com.example.data.SupabaseConfig
 import com.example.data.auth.SessionStore
+import com.example.data.model.AppConfigDto
 import com.example.data.model.BillDto
 import com.example.data.model.BillInsert
 import com.example.data.model.BillItemDto
@@ -930,6 +931,22 @@ class MandiRepository(
             digits.length == 12 && digits.startsWith("91") -> "+$digits"
             digits.isNotBlank() -> "+$digits"
             else -> ""
+        }
+    }
+
+    suspend fun fetchAppConfig(): Result<AppConfigDto?> = withContext(Dispatchers.IO) {
+        runCatching {
+            requireConfigured()
+            val anon = SupabaseConfig.anonKey
+            val sessionToken = sessionStore.getSession()?.accessToken?.takeIf { it.isNotBlank() } ?: anon
+            val response = restApi.getAppConfig(
+                apiKey = anon,
+                bearer = "Bearer $sessionToken"
+            )
+            if (!response.isSuccessful) {
+                throw IllegalStateException("Version check failed (HTTP ${response.code()})")
+            }
+            response.body()?.firstOrNull()
         }
     }
 

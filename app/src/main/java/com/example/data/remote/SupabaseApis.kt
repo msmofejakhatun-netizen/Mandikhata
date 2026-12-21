@@ -1,5 +1,6 @@
 package com.example.data.remote
 
+import com.example.data.model.AppConfigDto
 import com.example.data.model.BillDto
 import com.example.data.model.BillInsert
 import com.example.data.model.BillItemDto
@@ -353,6 +354,15 @@ interface SupabaseRestApi {
         @Header("Authorization") bearer: String,
         @Body request: PlaceOrderRpcRequest
     ): Response<ResponseBody>
+
+    // --- APP CONFIG (VERSION CHECK) ---
+    @GET("rest/v1/app_config")
+    suspend fun getAppConfig(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Query("id") idFilter: String = "eq.android",
+        @Query("select") select: String = "*"
+    ): Response<List<AppConfigDto>>
 
     // --- STORAGE ---
     @Headers("x-upsert: true")

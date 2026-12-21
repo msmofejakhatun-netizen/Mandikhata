@@ -154,6 +154,7 @@ fun BillGeneratorScreen(
     onPaidAmountChange: (String) -> Unit,
     onPaymentModeChange: (PaymentMode) -> Unit,
     onNotesChange: (String) -> Unit,
+    onConsumeOpenVerifyBag: () -> Unit = {},
     onSaveBill: (onSaved: (SavedBillBundle) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
@@ -180,6 +181,16 @@ fun BillGeneratorScreen(
     var bagBounceTrigger by remember { mutableIntStateOf(0) }
     val bagScale = remember { Animatable(1f) }
     val flightProgress = remember { Animatable(0f) }
+
+    // Auto-open Verify Bag / Checkout when coming directly from an Accepted Online Order
+    LaunchedEffect(draftState.openVerifyBagImmediately) {
+        if (draftState.openVerifyBagImmediately && draftState.draftItems.isNotEmpty()) {
+            showVerifyBagSheet = true
+            onConsumeOpenVerifyBag()
+        } else if (draftState.openVerifyBagImmediately) {
+            onConsumeOpenVerifyBag()
+        }
+    }
 
     // Trigger spring bounce on the Bag icon when an item finishes flying in or count increases
     var previousItemCount by remember { mutableIntStateOf(draftState.draftItems.size) }
@@ -884,6 +895,9 @@ fun BillGeneratorScreen(
             onQuickQtyDelta = { line, delta ->
                 val nextQty = (line.quantity + delta).coerceAtLeast(0.5)
                 onAddOrUpdateItem(line.localId, line.itemName, nextQty, line.unit, line.rate)
+            },
+            onQuickRateChange = { line, newRate ->
+                onAddOrUpdateItem(line.localId, line.itemName, line.quantity, line.unit, newRate)
             },
             onRemoveItem = onRemoveItem,
             onPaidAmountChange = onPaidAmountChange,

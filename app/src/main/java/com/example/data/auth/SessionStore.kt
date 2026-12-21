@@ -2,6 +2,7 @@ package com.example.data.auth
 
 import android.content.Context
 import android.util.Base64
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -36,6 +37,8 @@ class SessionStore(private val context: Context) {
         val PKCE_VERIFIER = stringPreferencesKey("pkce_verifier")
         val CUSTOM_SUPABASE_URL = stringPreferencesKey("custom_supabase_url")
         val CUSTOM_SUPABASE_ANON_KEY = stringPreferencesKey("custom_supabase_anon_key")
+        val ONLINE_ORDER_ENABLED = booleanPreferencesKey("online_order_enabled")
+        val ALERTED_ORDER_IDS = stringPreferencesKey("alerted_order_ids")
     }
 
     val sessionFlow: Flow<SupabaseSession?> = context.mandiAuthDataStore.data.map { prefs ->
@@ -148,5 +151,37 @@ class SessionStore(private val context: Context) {
             prefs.remove(Keys.PKCE_VERIFIER)
         }
         return verifier
+    }
+
+    suspend fun getOnlineOrderEnabled(): Boolean {
+        return context.mandiAuthDataStore.data.first()[Keys.ONLINE_ORDER_ENABLED] ?: true
+    }
+
+    suspend fun setOnlineOrderEnabled(enabled: Boolean) {
+        context.mandiAuthDataStore.edit { prefs ->
+            prefs[Keys.ONLINE_ORDER_ENABLED] = enabled
+        }
+    }
+
+    suspend fun getAlertedOrderIds(): Set<String> {
+        val raw = context.mandiAuthDataStore.data.first()[Keys.ALERTED_ORDER_IDS].orEmpty()
+        if (raw.isBlank()) return emptySet()
+        return raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    suspend fun markOrderAlerted(orderId: String) {
+        if (orderId.isBlank()) return
+        context.mandiAuthDataStore.edit { prefs ->
+            val current = prefs[Keys.ALERTED_ORDER_IDS].orEmpty()
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toMutableList()
+            if (orderId !in current) {
+                current.add(orderId)
+                val trimmed = if (current.size > 120) current.takeLast(120) else current
+                prefs[Keys.ALERTED_ORDER_IDS] = trimmed.joinToString(",")
+            }
+        }
     }
 }

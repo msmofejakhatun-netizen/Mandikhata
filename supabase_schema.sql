@@ -65,8 +65,11 @@ create table if not exists public.items (
     name text not null check (char_length(trim(name)) > 0),
     default_rate numeric(10, 2) not null default 0 check (default_rate >= 0),
     unit text not null default 'Kg' check (unit in ('Kg', 'Gram', 'Piece', 'Crate', 'Bora', 'Katta', 'Dozen')),
+    image_url text,
     is_active boolean not null default true
 );
+
+alter table public.items add column if not exists image_url text;
 
 -- Allow Bora & Katta units on existing installations
 do $$
@@ -141,10 +144,13 @@ create table if not exists public.online_orders (
     id uuid primary key default gen_random_uuid(),
     wholesaler_id uuid not null references auth.users(id) on delete cascade,
     customer_id uuid not null references public.customers(id) on delete cascade,
+    bill_id uuid references public.bills(id) on delete set null,
     status text not null default 'NEW' check (status in ('NEW', 'ACCEPTED', 'REJECTED', 'BILLED')),
     notes text,
     created_at timestamptz not null default now()
 );
+
+alter table public.online_orders add column if not exists bill_id uuid references public.bills(id) on delete set null;
 
 create index if not exists idx_online_orders_wholesaler on public.online_orders(wholesaler_id, created_at desc);
 create index if not exists idx_online_orders_customer on public.online_orders(customer_id, created_at desc);
@@ -201,12 +207,14 @@ $$;
 revoke all on function public.get_customer_portal_status() from public;
 grant execute on function public.get_customer_portal_status() to authenticated;
 
--- Zero-price vegetable catalog for the logged-in customer
+-- Zero-price vegetable catalog for the logged-in customer (now includes image_url, STILL NO RATES!)
+drop function if exists public.get_customer_catalog();
 create or replace function public.get_customer_catalog()
 returns table (
     id uuid,
     name text,
-    unit text
+    unit text,
+    image_url text
 )
 language sql
 security definer
@@ -216,7 +224,8 @@ as $$
     select
         i.id,
         i.name,
-        i.unit
+        i.unit,
+        i.image_url
     from public.items i
     inner join public.customers c on c.user_id = i.user_id
     where c.customer_auth_id = auth.uid()
@@ -226,6 +235,70 @@ $$;
 
 revoke all on function public.get_customer_catalog() from public;
 grant execute on function public.get_customer_catalog() to authenticated;
+
+-- Strict BILLED-only bill summary RPC for logged-in customer.
+-- Returns bill details & rates ONLY when order belongs to auth.uid() AND status = 'BILLED'.
+create or replace function public.get_customer_bill_details(p_order_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+stable
+as $$
+declare
+    v_result jsonb;
+begin
+    select jsonb_build_object(
+        'bill_id', b.id,
+        'bill_date', b.bill_date,
+        'customer_name', c.name,
+        'customer_phone', c.phone,
+        'aaj_ka_bill', b.today_total,
+        'kal_ka_due', b.previous_due,
+        'total_hisab', b.grand_total,
+        'paid_amount', b.paid_amount,
+        'closing_due', b.closing_due,
+        'status', b.status,
+        'notes', coalesce(o.notes, ''),
+        'payment_mode', coalesce(
+            (select t.payment_mode from public.transactions t
+              where t.bill_id = b.id and t.type = 'PAYMENT'
+              order by t.transaction_date desc limit 1),
+            'Cash'
+        ),
+        'items', coalesce(
+            (select jsonb_agg(
+                jsonb_build_object(
+                    'item_name', bi.item_name,
+                    'quantity', bi.quantity,
+                    'unit', bi.unit,
+                    'rate', bi.rate,
+                    'total_price', bi.total_price
+                )
+            ) from public.bill_items bi where bi.bill_id = b.id),
+            '[]'::jsonb
+        )
+    )
+    into v_result
+    from public.online_orders o
+    inner join public.customers c on c.id = o.customer_id
+    inner join public.bills b on b.id = o.bill_id
+    where o.id = p_order_id
+      and c.customer_auth_id = auth.uid()
+      and o.status = 'BILLED'
+      and o.bill_id is not null
+    limit 1;
+
+    if v_result is null then
+        raise exception 'Bill abhi ready nahi hua hai ya access nahi hai.';
+    end if;
+
+    return v_result;
+end;
+$$;
+
+revoke all on function public.get_customer_bill_details(uuid) from public;
+grant execute on function public.get_customer_bill_details(uuid) to authenticated;
 
 -- Atomic order placement helper (validates ON/OFF flags & forces status='NEW')
 create or replace function public.place_customer_online_order(
@@ -651,6 +724,42 @@ create policy "Anyone can read app_config"
 insert into public.app_config (id, latest_version_code, latest_version_name, min_supported_version_code, apk_download_url, release_notes, force_update)
 values ('android', 1, '1.0', 1, '', 'Naye features aur bug fixes', false)
 on conflict (id) do nothing;
+
+-- ============================================================================
+-- SUPABASE STORAGE BUCKET FOR VEGETABLE ITEM IMAGES
+-- ============================================================================
+insert into storage.buckets (id, name, public)
+values ('item-images', 'item-images', true)
+on conflict (id) do nothing;
+
+drop policy if exists "Wholesaler uploads own item images" on storage.objects;
+create policy "Wholesaler uploads own item images"
+    on storage.objects for insert to authenticated
+    with check (
+        bucket_id = 'item-images'
+        and (storage.foldername(name))[1] = auth.uid()::text
+    );
+
+drop policy if exists "Wholesaler updates own item images" on storage.objects;
+create policy "Wholesaler updates own item images"
+    on storage.objects for update to authenticated
+    using (
+        bucket_id = 'item-images'
+        and (storage.foldername(name))[1] = auth.uid()::text
+    );
+
+drop policy if exists "Wholesaler deletes own item images" on storage.objects;
+create policy "Wholesaler deletes own item images"
+    on storage.objects for delete to authenticated
+    using (
+        bucket_id = 'item-images'
+        and (storage.foldername(name))[1] = auth.uid()::text
+    );
+
+drop policy if exists "Public reads item images" on storage.objects;
+create policy "Public reads item images"
+    on storage.objects for select
+    using (bucket_id = 'item-images');
 
 -- Reload PostgREST schema cache so new tables/columns/RPCs work immediately
 notify pgrst, 'reload schema';

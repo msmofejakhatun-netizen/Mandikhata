@@ -6,6 +6,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,11 +33,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Eco
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -61,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
@@ -71,6 +78,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.BuildConfig
 import com.example.data.model.CustomerDto
 import com.example.data.model.SabjiItemDto
@@ -88,8 +97,8 @@ import com.example.util.Formatters
 fun SabjiRatesScreen(
     sabjiItems: List<SabjiItemDto>,
     isSaving: Boolean,
-    onAddSabji: (name: String, rate: Double, unit: String) -> Unit,
-    onUpdateRate: (item: SabjiItemDto, newRate: Double, newUnit: String) -> Unit,
+    onAddSabji: (name: String, rate: Double, unit: String, imageUri: Uri?) -> Unit,
+    onUpdateRate: (item: SabjiItemDto, newRate: Double, newUnit: String, imageUri: Uri?) -> Unit,
     onToggleActive: (SabjiItemDto) -> Unit
 ) {
     val mandiColors = LocalMandiColors.current
@@ -151,8 +160,34 @@ fun SabjiRatesScreen(
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (!item.imageUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(LocalContext.current)
+                                        .data(item.imageUrl)
+                                        .crossfade(true)
+                                        .build(),
+                                    contentDescription = item.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Eco,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = item.name,
@@ -201,11 +236,12 @@ fun SabjiRatesScreen(
             initialName = "",
             initialRate = "",
             initialUnit = SabjiUnit.KG.label,
+            initialImageUrl = null,
             isNameEditable = true,
             isSaving = isSaving,
             onDismiss = { showAddDialog = false },
-            onConfirm = { name, rate, unit ->
-                onAddSabji(name, rate, unit)
+            onConfirm = { name, rate, unit, imageUri ->
+                onAddSabji(name, rate, unit, imageUri)
                 showAddDialog = false
             }
         )
@@ -217,11 +253,12 @@ fun SabjiRatesScreen(
             initialName = item.name,
             initialRate = Formatters.formatQuantity(item.defaultRate),
             initialUnit = item.unit,
+            initialImageUrl = item.imageUrl,
             isNameEditable = false,
             isSaving = isSaving,
             onDismiss = { editingItem = null },
-            onConfirm = { _, rate, unit ->
-                onUpdateRate(item, rate, unit)
+            onConfirm = { _, rate, unit, imageUri ->
+                onUpdateRate(item, rate, unit, imageUri)
                 editingItem = null
             }
         )
@@ -234,20 +271,100 @@ private fun SabjiItemDialog(
     initialName: String,
     initialRate: String,
     initialUnit: String,
+    initialImageUrl: String?,
     isNameEditable: Boolean,
     isSaving: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, rate: Double, unit: String) -> Unit
+    onConfirm: (name: String, rate: Double, unit: String, imageUri: Uri?) -> Unit
 ) {
+    val context = LocalContext.current
     var name by remember { mutableStateOf(initialName) }
     var rateText by remember { mutableStateOf(initialRate) }
     var unit by remember { mutableStateOf(initialUnit) }
+    var pickedImageUri by remember { mutableStateOf<Uri?>(null) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            pickedImageUri = uri
+        }
+    }
+
+    val previewModel: Any? = pickedImageUri ?: initialImageUrl?.takeIf { it.isNotBlank() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // Vegetable photo picker (zero-permission Android Photo Picker)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(68.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f))
+                            .clickable {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                            .testTag("sabji_item_photo_picker"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (previewModel != null) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(previewModel)
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = "Sabji photo preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.AddPhotoAlternate,
+                                contentDescription = "Add sabji photo",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoCamera,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (previewModel == null) "Photo Chunein" else "Photo Badlein")
+                        }
+                        Text(
+                            text = "Customer app mein real photo dikhegi",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
                 if (isNameEditable) {
                     OutlinedTextField(
                         value = name,
@@ -286,7 +403,7 @@ private fun SabjiItemDialog(
             Button(
                 onClick = {
                     val rate = rateText.toDoubleOrNull() ?: 0.0
-                    onConfirm(name.trim(), rate, unit)
+                    onConfirm(name.trim(), rate, unit, pickedImageUri)
                 },
                 enabled = name.isNotBlank() && !isSaving
             ) {

@@ -12,6 +12,7 @@ import com.example.data.model.AppConfigDto
 import com.example.data.model.BillDto
 import com.example.data.model.BillItemDto
 import com.example.data.model.CreatedCustomerCredentials
+import com.example.data.model.CustomerBillDetailsDto
 import com.example.data.model.CustomerCatalogItemDto
 import com.example.data.model.CustomerDto
 import com.example.data.model.CustomerPortalStatusDto
@@ -167,17 +168,24 @@ data class CustomerOrderUiState(
     val portalStatus: CustomerPortalStatusDto? = null,
     val catalogItems: List<CustomerCatalogItemDto> = emptyList(),
     val cartQuantities: Map<String, Double> = emptyMap(),
+    val cartUnits: Map<String, String> = emptyMap(),
     val orderNotes: String = "",
     val myOrders: List<OnlineOrderWithItems> = emptyList(),
     val isSubmitting: Boolean = false,
     val orderSubmittedSuccess: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val viewingBillDetails: CustomerBillDetailsDto? = null,
+    val isLoadingBillDetails: Boolean = false,
+    val billDetailsError: String? = null
 ) {
     val selectedItemCount: Int
         get() = cartQuantities.count { it.value > 0.0 }
 
     val canPlaceOrders: Boolean
         get() = portalStatus?.canPlaceOrders ?: true
+
+    fun selectedUnitFor(item: CustomerCatalogItemDto): String =
+        cartUnits[item.id]?.takeIf { it.isNotBlank() } ?: item.unit
 }
 
 data class AppUpdateUiState(
@@ -871,7 +879,7 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
             ).onSuccess { bundle ->
                 val linkedOrderId = draft.sourceOnlineOrderId
                 if (!linkedOrderId.isNullOrBlank()) {
-                    markOnlineOrderBilled(linkedOrderId)
+                    markOnlineOrderBilled(linkedOrderId, bundle.bill.id)
                 }
                 _billDraftState.value = BillDraftUiState()
                 _uiState.update { state ->
@@ -986,10 +994,16 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // --- MASTER SABJI RATES ---
-    fun addSabjiItem(name: String, rate: Double, unit: String, onSuccess: () -> Unit = {}) {
+    fun addSabjiItem(
+        name: String,
+        rate: Double,
+        unit: String,
+        imageUri: Uri? = null,
+        onSuccess: () -> Unit = {}
+    ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true, errorMessage = null) }
-            repository.addSabjiItem(name, rate, unit)
+            repository.addSabjiItem(name, rate, unit, imageUri = imageUri)
                 .onSuccess { added ->
                     _uiState.update { state ->
                         state.copy(
@@ -1011,10 +1025,21 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateSabjiRate(item: SabjiItemDto, newRate: Double, newUnit: String = item.unit) {
+    fun updateSabjiRate(
+        item: SabjiItemDto,
+        newRate: Double,
+        newUnit: String = item.unit,
+        imageUri: Uri? = null
+    ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true, errorMessage = null) }
-            repository.updateSabjiItem(item.id, defaultRate = newRate, unit = newUnit)
+            repository.updateSabjiItem(
+                itemId = item.id,
+                defaultRate = newRate,
+                unit = newUnit,
+                imageUri = imageUri,
+                imageUrl = item.imageUrl
+            )
                 .onSuccess { updated ->
                     _uiState.update { state ->
                         state.copy(
@@ -1356,9 +1381,13 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun markOnlineOrderBilled(orderId: String) {
+    private fun markOnlineOrderBilled(orderId: String, billId: String) {
         viewModelScope.launch {
-            onlineOrderRepository.updateOrderStatus(orderId, OnlineOrderStatus.BILLED)
+            onlineOrderRepository.updateOrderStatus(
+                orderId = orderId,
+                status = OnlineOrderStatus.BILLED,
+                billId = billId
+            )
                 .onSuccess { updated ->
                     _onlineOrderState.update { state ->
                         state.copy(
@@ -1401,16 +1430,25 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateCustomerCartQuantity(itemId: String, newQty: Double) {
+    fun updateCustomerCartQuantity(itemId: String, newQty: Double, unit: String? = null) {
         val safeQty = round(max(0.0, newQty) * 1000.0) / 1000.0
         _customerOrderState.update { state ->
-            val updated = state.cartQuantities.toMutableMap()
+            val updatedQty = state.cartQuantities.toMutableMap()
+            val updatedUnits = state.cartUnits.toMutableMap()
             if (safeQty <= 0.0001) {
-                updated.remove(itemId)
+                updatedQty.remove(itemId)
+                updatedUnits.remove(itemId)
             } else {
-                updated[itemId] = safeQty
+                updatedQty[itemId] = safeQty
+                if (!unit.isNullOrBlank()) {
+                    updatedUnits[itemId] = unit.trim()
+                }
             }
-            state.copy(cartQuantities = updated, errorMessage = null)
+            state.copy(
+                cartQuantities = updatedQty,
+                cartUnits = updatedUnits,
+                errorMessage = null
+            )
         }
     }
 
@@ -1437,7 +1475,7 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
                     itemId = item.id,
                     itemName = item.name,
                     quantity = qty,
-                    unit = item.unit
+                    unit = state.selectedUnitFor(item)
                 )
             } else null
         }
@@ -1458,6 +1496,7 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             isSubmitting = false,
                             cartQuantities = emptyMap(),
+                            cartUnits = emptyMap(),
                             orderNotes = "",
                             orderSubmittedSuccess = true,
                             errorMessage = null
@@ -1475,6 +1514,46 @@ class MandiViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
+        }
+    }
+
+    fun loadCustomerBillDetails(orderId: String) {
+        viewModelScope.launch {
+            _customerOrderState.update {
+                it.copy(
+                    isLoadingBillDetails = true,
+                    billDetailsError = null,
+                    viewingBillDetails = null
+                )
+            }
+            onlineOrderRepository.fetchCustomerBillDetails(orderId)
+                .onSuccess { details ->
+                    _customerOrderState.update {
+                        it.copy(
+                            isLoadingBillDetails = false,
+                            viewingBillDetails = details,
+                            billDetailsError = null
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _customerOrderState.update {
+                        it.copy(
+                            isLoadingBillDetails = false,
+                            billDetailsError = err.message ?: "Bill load nahi ho paya. Dobara try karein."
+                        )
+                    }
+                }
+        }
+    }
+
+    fun dismissCustomerBillDetails() {
+        _customerOrderState.update {
+            it.copy(
+                viewingBillDetails = null,
+                isLoadingBillDetails = false,
+                billDetailsError = null
+            )
         }
     }
 }

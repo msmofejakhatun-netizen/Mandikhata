@@ -5,6 +5,7 @@ import com.example.data.model.BillDto
 import com.example.data.model.BillInsert
 import com.example.data.model.BillItemDto
 import com.example.data.model.BillItemInsert
+import com.example.data.model.CustomerBillDetailsDto
 import com.example.data.model.CustomerCatalogItemDto
 import com.example.data.model.CustomerDto
 import com.example.data.model.CustomerDueUpdate
@@ -14,6 +15,7 @@ import com.example.data.model.CustomerOnlineToggleUpdate
 import com.example.data.model.CustomerPortalStatusDto
 import com.example.data.model.CustomerUpdate
 import com.example.data.model.EmailPasswordRequest
+import com.example.data.model.GetCustomerBillDetailsRpcRequest
 import com.example.data.model.OnlineOrderDto
 import com.example.data.model.OnlineOrderInsert
 import com.example.data.model.OnlineOrderItemDto
@@ -354,6 +356,13 @@ interface SupabaseRestApi {
         @Header("Authorization") bearer: String,
         @Body request: PlaceOrderRpcRequest
     ): Response<ResponseBody>
+
+    @POST("rest/v1/rpc/get_customer_bill_details")
+    suspend fun getCustomerBillDetails(
+        @Header("apikey") apiKey: String,
+        @Header("Authorization") bearer: String,
+        @Body request: GetCustomerBillDetailsRpcRequest
+    ): Response<CustomerBillDetailsDto>
 
     // --- APP CONFIG (VERSION CHECK) ---
     @GET("rest/v1/app_config")

@@ -132,6 +132,7 @@ data class SabjiItemDto(
     @Json(name = "name") val name: String = "",
     @Json(name = "default_rate") val defaultRate: Double = 0.0,
     @Json(name = "unit") val unit: String = "Kg",
+    @Json(name = "image_url") val imageUrl: String? = null,
     @Json(name = "is_active") val isActive: Boolean = true
 )
 
@@ -141,6 +142,7 @@ data class SabjiItemInsert(
     @Json(name = "name") val name: String,
     @Json(name = "default_rate") val defaultRate: Double,
     @Json(name = "unit") val unit: String,
+    @Json(name = "image_url") val imageUrl: String? = null,
     @Json(name = "is_active") val isActive: Boolean = true
 )
 
@@ -149,6 +151,7 @@ data class SabjiItemUpdate(
     @Json(name = "name") val name: String? = null,
     @Json(name = "default_rate") val defaultRate: Double? = null,
     @Json(name = "unit") val unit: String? = null,
+    @Json(name = "image_url") val imageUrl: String? = null,
     @Json(name = "is_active") val isActive: Boolean? = null
 )
 

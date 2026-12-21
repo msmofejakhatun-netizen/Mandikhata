@@ -310,10 +310,14 @@ private fun MandiKhataRoot(
             customerPhotoUrl = activeSession.avatarUrl,
             state = customerOrderState,
             onRefresh = viewModel::refreshCustomerPortal,
-            onQuantityChange = viewModel::updateCustomerCartQuantity,
+            onQuantityChange = { itemId, newQty, unit ->
+                viewModel.updateCustomerCartQuantity(itemId, newQty, unit)
+            },
             onNotesChange = viewModel::updateCustomerOrderNotes,
             onSubmitOrder = viewModel::submitCustomerOnlineOrder,
             onDismissConfirmation = viewModel::dismissCustomerOrderConfirmation,
+            onViewBill = viewModel::loadCustomerBillDetails,
+            onDismissBillDetails = viewModel::dismissCustomerBillDetails,
             onSignOut = viewModel::signOut
         )
         return
@@ -491,8 +495,12 @@ private fun MandiKhataRoot(
                         SabjiRatesScreen(
                             sabjiItems = uiState.sabjiItems,
                             isSaving = uiState.isSaving,
-                            onAddSabji = { name, rate, unit -> viewModel.addSabjiItem(name, rate, unit) },
-                            onUpdateRate = viewModel::updateSabjiRate,
+                            onAddSabji = { name, rate, unit, imageUri ->
+                                viewModel.addSabjiItem(name, rate, unit, imageUri = imageUri)
+                            },
+                            onUpdateRate = { item, newRate, newUnit, imageUri ->
+                                viewModel.updateSabjiRate(item, newRate, newUnit, imageUri = imageUri)
+                            },
                             onToggleActive = viewModel::toggleSabjiActive
                         )
                     }

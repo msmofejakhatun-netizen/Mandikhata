@@ -12,6 +12,7 @@ enum class SupabaseCredentialSource(val label: String) {
 object SupabaseConfig {
     const val OAUTH_REDIRECT_URI = "mandikhata://auth-callback"
     const val STORAGE_BUCKET = "customer-photos"
+    const val ITEM_IMAGES_BUCKET = "item-images"
     const val DEFAULT_SUPABASE_URL = "https://babpfnqoxblwqmrqfsqp.supabase.co"
     const val DEFAULT_SUPABASE_ANON_KEY = "sb_publishable_x-daWgqNVa0njgJQNGw28g_cw7BfI97"
 

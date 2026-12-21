@@ -734,12 +734,18 @@ class MandiRepository(
         }
     }
 
-    suspend fun addSabjiItem(name: String, defaultRate: Double, unit: String): Result<SabjiItemDto> =
+    suspend fun addSabjiItem(
+        name: String,
+        defaultRate: Double,
+        unit: String,
+        imageUri: Uri? = null
+    ): Result<SabjiItemDto> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val session = requireValidSession()
                 val cleanName = name.trim()
                 require(cleanName.isNotEmpty()) { "Enter sabji name" }
+                val uploadedUrl = imageUri?.let { uploadItemImage(session, it) }
                 val inserted = unwrapResponse(
                     restApi.insertItems(
                         apiKey = SupabaseConfig.anonKey,
@@ -750,7 +756,8 @@ class MandiRepository(
                                 name = cleanName,
                                 defaultRate = round2(max(0.0, defaultRate)),
                                 unit = unit,
-                                isActive = true
+                                isActive = true,
+                                imageUrl = uploadedUrl
                             )
                         )
                     ),
@@ -765,10 +772,13 @@ class MandiRepository(
         name: String? = null,
         defaultRate: Double? = null,
         unit: String? = null,
-        isActive: Boolean? = null
+        isActive: Boolean? = null,
+        imageUri: Uri? = null,
+        imageUrl: String? = null
     ): Result<SabjiItemDto> = withContext(Dispatchers.IO) {
         runCatching {
             val session = requireValidSession()
+            val resolvedImageUrl = imageUri?.let { uploadItemImage(session, it) } ?: imageUrl
             val updated = unwrapResponse(
                 restApi.updateItem(
                     apiKey = SupabaseConfig.anonKey,
@@ -778,13 +788,34 @@ class MandiRepository(
                         name = name?.trim(),
                         defaultRate = defaultRate?.let { round2(max(0.0, it)) },
                         unit = unit,
-                        isActive = isActive
+                        isActive = isActive,
+                        imageUrl = resolvedImageUrl
                     )
                 ),
                 "Could not update sabji rate"
             )
             updated.firstOrNull() ?: throw IllegalStateException("Update returned empty")
         }
+    }
+
+    private suspend fun uploadItemImage(session: SupabaseSession, uri: Uri): String {
+        val jpegBytes = compressImageUriToJpeg(uri)
+            ?: throw IllegalStateException("Could not read selected vegetable photo")
+        val objectPath = "${session.userId}/${UUID.randomUUID()}.jpg"
+        val body = jpegBytes.toRequestBody("image/jpeg".toMediaType())
+        val response = restApi.uploadStorageObject(
+            apiKey = SupabaseConfig.anonKey,
+            bearer = "Bearer ${session.accessToken}",
+            contentType = "image/jpeg",
+            bucket = SupabaseConfig.ITEM_IMAGES_BUCKET,
+            objectPath = objectPath,
+            body = body
+        )
+        if (!response.isSuccessful) {
+            val err = response.errorBody()?.string().orEmpty()
+            throw IllegalStateException("Vegetable photo upload failed (${response.code()}): $err")
+        }
+        return "${SupabaseConfig.safeBaseUrl}storage/v1/object/public/${SupabaseConfig.ITEM_IMAGES_BUCKET}/$objectPath"
     }
 
     private suspend fun uploadCustomerPhoto(session: SupabaseSession, uri: Uri): String {

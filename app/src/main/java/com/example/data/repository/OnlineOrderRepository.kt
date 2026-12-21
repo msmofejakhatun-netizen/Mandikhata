@@ -2,12 +2,14 @@ package com.example.data.repository
 
 import com.example.data.SupabaseConfig
 import com.example.data.model.CreatedCustomerCredentials
+import com.example.data.model.CustomerBillDetailsDto
 import com.example.data.model.CustomerCatalogItemDto
 import com.example.data.model.CustomerDto
 import com.example.data.model.CustomerLoginLinkUpdate
 import com.example.data.model.CustomerOnlineToggleUpdate
 import com.example.data.model.CustomerPortalStatusDto
 import com.example.data.model.EmailPasswordRequest
+import com.example.data.model.GetCustomerBillDetailsRpcRequest
 import com.example.data.model.OnlineOrderDto
 import com.example.data.model.OnlineOrderInsert
 import com.example.data.model.OnlineOrderItemDto
@@ -205,7 +207,8 @@ class OnlineOrderRepository(
 
     suspend fun updateOrderStatus(
         orderId: String,
-        status: OnlineOrderStatus
+        status: OnlineOrderStatus,
+        billId: String? = null
     ): Result<OnlineOrderDto> = withContext(Dispatchers.IO) {
         runCatching {
             val session = mandiRepository.requireValidSession()
@@ -214,13 +217,32 @@ class OnlineOrderRepository(
                     apiKey = SupabaseConfig.anonKey,
                     bearer = "Bearer ${session.accessToken}",
                     idFilter = "eq.$orderId",
-                    update = OnlineOrderStatusUpdate(status = status.dbValue)
+                    update = OnlineOrderStatusUpdate(status = status.dbValue, billId = billId)
                 ),
                 "Could not update order status"
             )
             rows.firstOrNull() ?: throw IllegalStateException("Order update returned empty")
         }
     }
+
+    suspend fun fetchCustomerBillDetails(orderId: String): Result<CustomerBillDetailsDto> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val session = mandiRepository.requireValidSession()
+                val res = mandiRepository.restApi.getCustomerBillDetails(
+                    apiKey = SupabaseConfig.anonKey,
+                    bearer = "Bearer ${session.accessToken}",
+                    request = GetCustomerBillDetailsRpcRequest(orderId = orderId)
+                )
+                if (!res.isSuccessful) {
+                    val errBody = res.errorBody()?.string().orEmpty()
+                    throw IllegalStateException(
+                        formatSupabaseError("Bill load nahi ho paya", res.code(), errBody)
+                    )
+                }
+                res.body() ?: throw IllegalStateException("Bill details empty mila")
+            }
+        }
 
     // --- ZERO-PRICE CUSTOMER PORTAL ---
 
